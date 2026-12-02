@@ -22,24 +22,28 @@ use crate::state::{PairSession, RelayState};
 const PAIR_TTL: Duration = Duration::from_secs(120);
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-fn client_ip_from_headers(
+pub fn client_ip_from_headers(
     headers: &HeaderMap,
     peer: std::net::IpAddr,
-    tls_mode: crate::config::TlsMode,
+    trusted_proxies: &[crate::config::TrustedProxy],
 ) -> std::net::IpAddr {
-    if tls_mode == crate::config::TlsMode::Proxy {
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            // Use the rightmost proxy-appended IP to avoid client-spoofed left entries.
-            for part in xff.split(',').rev().map(str::trim) {
-                if let Ok(ip) = part.parse::<std::net::IpAddr>() {
+    let is_trusted = |ip: std::net::IpAddr| trusted_proxies.iter().any(|p| p.contains(ip));
+    if !is_trusted(peer) {
+        return peer;
+    }
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        for part in xff.split(',').rev().map(str::trim) {
+            if let Ok(ip) = part.parse::<std::net::IpAddr>() {
+                if !is_trusted(ip) {
                     return ip;
                 }
             }
         }
-        if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-            if let Ok(ip) = xri.trim().parse::<std::net::IpAddr>() {
-                return ip;
-            }
+        return peer;
+    }
+    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        if let Ok(ip) = xri.trim().parse::<std::net::IpAddr>() {
+            return ip;
         }
     }
     peer
@@ -51,7 +55,7 @@ pub async fn pair_upgrade_handler(
     headers: HeaderMap,
     State(state): State<Arc<RelayState>>,
 ) -> impl IntoResponse {
-    let client_ip = client_ip_from_headers(&headers, addr.ip(), state.config.tls_mode);
+    let client_ip = client_ip_from_headers(&headers, addr.ip(), &state.config.trusted_proxies);
     if state.is_pair_rate_limited(client_ip) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -59,7 +63,7 @@ pub async fn pair_upgrade_handler(
         )
             .into_response();
     }
-    let Some(guard) = state.try_acquire_ip(addr.ip()) else {
+    let Some(guard) = state.try_acquire_ip(client_ip) else {
         return (StatusCode::TOO_MANY_REQUESTS, "too many connections").into_response();
     };
     ws.max_message_size(64 * 1024)

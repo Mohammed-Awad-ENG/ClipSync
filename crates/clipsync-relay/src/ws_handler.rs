@@ -9,7 +9,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         ConnectInfo, State,
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use bytes::Bytes;
@@ -27,9 +27,15 @@ use crate::state::RelayState;
 pub async fn ws_upgrade_handler(
     ws: WebSocketUpgrade,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     State(state): State<Arc<RelayState>>,
 ) -> impl IntoResponse {
-    let Some(guard) = state.try_acquire_ip(addr.ip()) else {
+    let client_ip = crate::pair_handler::client_ip_from_headers(
+        &headers,
+        addr.ip(),
+        &state.config.trusted_proxies,
+    );
+    let Some(guard) = state.try_acquire_ip(client_ip) else {
         return (StatusCode::TOO_MANY_REQUESTS, "too many connections").into_response();
     };
     ws.max_message_size(clipsync_proto::MAX_FRAME_BYTES)

@@ -333,3 +333,120 @@ async fn test_relay_pair_rendezvous_ecdh_and_key_transfer() {
     .unwrap();
     assert_eq!(dec, master_key.0);
 }
+
+async fn spawn_relay_with_proxies(
+    trusted_proxies: Vec<clipsync_relay::config::TrustedProxy>,
+) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cfg = RelayConfig {
+        trusted_proxies,
+        ..Default::default()
+    };
+    let state = RelayState::new(cfg);
+    let app = build_router(state);
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    addr
+}
+
+async fn attempt_wrong_pair(
+    addr: SocketAddr,
+    header_name: Option<&str>,
+    header_val: Option<&str>,
+) -> bool {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut req = format!("ws://{addr}/pair").into_client_request().unwrap();
+    if let (Some(k), Some(v)) = (header_name, header_val) {
+        req.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::header::HeaderName::from_bytes(k.as_bytes())
+                .unwrap(),
+            v.parse().unwrap(),
+        );
+    }
+    let Ok((mut ws, _)) = connect_async(req).await else {
+        return false; // rejected (e.g. 429)
+    };
+    let join = serde_json::to_string(&PairControl::JoinSession {
+        code: "ZZZZZZ".into(),
+        pk_commit: "00".repeat(32),
+        device_name: "attacker".into(),
+    })
+    .unwrap();
+    let _ = ws.send(Message::Text(join.into())).await;
+    let _ = ws.next().await;
+    true
+}
+
+#[tokio::test]
+async fn test_untrusted_peer_cannot_bypass_rate_limit_with_x_real_ip() {
+    let addr = spawn_relay_with_proxies(vec![]).await;
+    let mut accepted = 0;
+    for i in 0..30 {
+        let fake_ip = format!("203.0.113.{}", i + 1);
+        if attempt_wrong_pair(addr, Some("x-real-ip"), Some(&fake_ip)).await {
+            accepted += 1;
+        }
+    }
+    assert_eq!(
+        accepted, 10,
+        "untrusted peer must be rate-limited after 10 failures despite rotating X-Real-IP"
+    );
+}
+
+#[tokio::test]
+async fn test_untrusted_peer_cannot_bypass_rate_limit_with_x_forwarded_for() {
+    let addr = spawn_relay_with_proxies(vec![]).await;
+    let mut accepted = 0;
+    for i in 0..30 {
+        let fake_ip = format!("198.51.100.{}", i + 1);
+        if attempt_wrong_pair(addr, Some("x-forwarded-for"), Some(&fake_ip)).await {
+            accepted += 1;
+        }
+    }
+    assert_eq!(
+        accepted, 10,
+        "untrusted peer must be rate-limited after 10 failures despite rotating X-Forwarded-For"
+    );
+}
+
+#[tokio::test]
+async fn test_trusted_proxy_gives_separate_counters_per_forwarded_client() {
+    let proxy: clipsync_relay::config::TrustedProxy = "127.0.0.1/32".parse().unwrap();
+    let addr = spawn_relay_with_proxies(vec![proxy]).await;
+    // Exhaust client A (10 failures)
+    for _ in 0..10 {
+        assert!(
+            attempt_wrong_pair(
+                addr,
+                Some("x-forwarded-for"),
+                Some("198.51.100.1, 127.0.0.1")
+            )
+            .await
+        );
+    }
+    // Client A's 11th attempt must be blocked
+    assert!(
+        !attempt_wrong_pair(
+            addr,
+            Some("x-forwarded-for"),
+            Some("198.51.100.1, 127.0.0.1")
+        )
+        .await
+    );
+    // Client B must still be allowed (separate counter)
+    assert!(
+        attempt_wrong_pair(
+            addr,
+            Some("x-forwarded-for"),
+            Some("198.51.100.2, 127.0.0.1")
+        )
+        .await
+    );
+}
