@@ -37,6 +37,17 @@ jobs:
           /tmp/appimagetool-x86_64.AppImage --appimage-extract
           sudo mv squashfs-root /opt/appimagetool
           sudo ln -sf /opt/appimagetool/AppRun /usr/local/bin/appimagetool
+
+          wget -qO /tmp/linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x /tmp/linuxdeploy-x86_64.AppImage
+          (cd /tmp && /tmp/linuxdeploy-x86_64.AppImage --appimage-extract >/dev/null)
+          sudo mv /tmp/squashfs-root /opt/linuxdeploy
+          sudo ln -sf /opt/linuxdeploy/AppRun /usr/local/bin/linuxdeploy
+
+          sudo wget -qO /usr/local/bin/linuxdeploy-plugin-gtk.sh \
+            https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
+          sudo chmod +x /usr/local/bin/linuxdeploy-plugin-gtk.sh
       - name: Package .tar.gz, .deb, .rpm, and .AppImage
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -45,6 +56,20 @@ jobs:
           TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
           VER="${TAG#v}"
           ./scripts/package-linux.sh "$VER"
+      - name: Verify AppImage bundles GTK4 with no missing libraries
+        run: |
+          APPIMAGE="$(realpath dist/ClipSync-v*-linux-x86_64.AppImage)"
+          rm -rf /tmp/appimage-check
+          mkdir -p /tmp/appimage-check
+          (cd /tmp/appimage-check && "$APPIMAGE" --appimage-extract >/dev/null)
+          ls /tmp/appimage-check/squashfs-root/usr/lib/libgtk-4*
+          MISSING="$(LD_LIBRARY_PATH="/tmp/appimage-check/squashfs-root/usr/lib" ldd /tmp/appimage-check/squashfs-root/usr/bin/clipsync /tmp/appimage-check/squashfs-root/usr/lib/*.so* 2>/dev/null | grep 'not found' || true)"
+          if [ -n "$MISSING" ]; then
+            echo "Missing shared libraries in AppImage:"
+            echo "$MISSING"
+            exit 1
+          fi
+          rm -rf /tmp/appimage-check
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages

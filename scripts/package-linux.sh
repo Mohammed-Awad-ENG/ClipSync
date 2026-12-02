@@ -155,7 +155,13 @@ if command -v appimagetool >/dev/null 2>&1; then
   cp "$PKG_DIR/packaging/icons/256x256/apps/clipsync.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/clipsync.png"
 
   if command -v linuxdeploy >/dev/null 2>&1; then
-    NO_STRIP=1 linuxdeploy --appdir "$APPDIR" --executable "$APPDIR/usr/bin/clipsync" || true
+    if command -v linuxdeploy-plugin-gtk.sh >/dev/null 2>&1; then
+      DEPLOY_GTK_VERSION=4 NO_STRIP=1 APPIMAGE_EXTRACT_AND_RUN=1 \
+        linuxdeploy --appdir "$APPDIR" --executable "$APPDIR/usr/bin/clipsync" --plugin gtk
+    else
+      NO_STRIP=1 APPIMAGE_EXTRACT_AND_RUN=1 \
+        linuxdeploy --appdir "$APPDIR" --executable "$APPDIR/usr/bin/clipsync"
+    fi
   fi
 
   cat > "$APPDIR/AppRun" <<'EOF'
@@ -164,6 +170,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$HERE/usr/bin:$PATH"
 export LD_LIBRARY_PATH="$HERE/usr/lib:${LD_LIBRARY_PATH:-}"
 export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+if [[ -d "$HERE/apprun-hooks" ]]; then
+  for hook in "$HERE/apprun-hooks/"*.sh; do
+    [[ -f "$hook" ]] && source "$hook"
+  done
+fi
 exec "$HERE/usr/bin/clipsync" "$@"
 EOF
   chmod +x "$APPDIR/AppRun"
