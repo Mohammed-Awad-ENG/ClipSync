@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM rust:1.83-bookworm AS builder
+FROM rust:1-bookworm AS builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock* ./
 COPY crates/clipsync-proto crates/clipsync-proto
