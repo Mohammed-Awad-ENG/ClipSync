@@ -24,21 +24,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libgtk-4-dev pkg-config build-essential \
-            dpkg-dev rpm file fuse libfuse2 desktop-file-utils
+            dpkg-dev rpm file desktop-file-utils
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build release binaries
         run: cargo build --release --package clipsync-linux --package clipsync-relay
       - name: Install AppImage tooling
         run: |
-          wget -qO /tmp/linuxdeploy-x86_64.AppImage \
-            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           wget -qO /tmp/appimagetool-x86_64.AppImage \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x /tmp/linuxdeploy-x86_64.AppImage /tmp/appimagetool-x86_64.AppImage
-          /tmp/linuxdeploy-x86_64.AppImage --appimage-extract
-          sudo ln -sf "$PWD/squashfs-root/AppRun" /usr/local/bin/linuxdeploy
-          sudo mv /tmp/appimagetool-x86_64.AppImage /usr/local/bin/appimagetool
+          chmod +x /tmp/appimagetool-x86_64.AppImage
+          /tmp/appimagetool-x86_64.AppImage --appimage-extract
+          sudo mv squashfs-root /opt/appimagetool
+          sudo ln -sf /opt/appimagetool/AppRun /usr/local/bin/appimagetool
       - name: Package .tar.gz, .deb, .rpm, and .AppImage
         run: |
           chmod +x scripts/package-linux.sh scripts/install-linux.sh
@@ -65,7 +63,7 @@ jobs:
       - name: Build and test Android APK
         working-directory: clipsync-android
         run: |
-          ./gradlew testDebugUnitTest assembleDebug assembleRelease
+          ./gradlew testDebugUnitTest assembleDebug
           mkdir -p ../dist-android
           TAG="${GITHUB_REF_NAME}"
           if [[ -n "${{ github.event.inputs.tag }}" ]]; then
@@ -98,20 +96,23 @@ jobs:
           if [[ -n "${{ github.event.inputs.tag }}" ]]; then
             TAG="${{ github.event.inputs.tag }}"
           fi
-          NOTES="## ClipSync ${TAG}
-
-### Downloads
-- **Android**: \`ClipSync-v${TAG#v}-android.apk\` (Android 8.0+)
-- **Linux — Universal (All Distros, Wayland & X11)**:
-  - \`ClipSync-v${TAG#v}-linux-x86_64.AppImage\` (portable single-file AppImage)
-  - \`ClipSync-v${TAG#v}-linux-x86_64.tar.gz\` (portable binary + \`install.sh\` + icons + systemd unit; ideal for Arch, Nix, Void, Gentoo)
-- **Linux — Debian / Ubuntu / Mint / Pop!_OS**: \`clipsync_${TAG#v}_amd64.deb\`
-- **Linux — Fedora / RHEL / openSUSE**: \`clipsync-${TAG#v}-1.x86_64.rpm\`
-- **Self-Hosted Relay**: \`clipsync-relay-v${TAG#v}-linux-x86_64.tar.gz\`
-
-ClipSync automatically detects **Wayland** (\`wl-clipboard-rs\` / data-control on Hyprland, Sway, KDE) and **X11 / GNOME** (\`arboard\`) at runtime."
+          VER="${TAG#v}"
+          {
+            echo "## ClipSync ${TAG}"
+            echo ""
+            echo "### Downloads"
+            echo "- **Android**: \`ClipSync-v${VER}-android.apk\` (Android 8.0+)"
+            echo "- **Linux — Universal (All Distros, Wayland & X11)**:"
+            echo "  - \`ClipSync-v${VER}-linux-x86_64.AppImage\` (portable single-file AppImage)"
+            echo "  - \`ClipSync-v${VER}-linux-x86_64.tar.gz\` (portable binary + \`install.sh\` + icons + systemd unit; Arch / Nix / Void / Gentoo / any distro)"
+            echo "- **Linux — Debian / Ubuntu / Mint / Pop!_OS**: \`clipsync_${VER}_amd64.deb\`"
+            echo "- **Linux — Fedora / RHEL / openSUSE**: \`clipsync-${VER}-1.x86_64.rpm\`"
+            echo "- **Self-Hosted Relay**: \`clipsync-relay-v${VER}-linux-x86_64.tar.gz\`"
+            echo ""
+            echo "ClipSync automatically detects **Wayland** (\`wl-clipboard-rs\` / data-control on Hyprland, Sway, KDE) and **X11 / GNOME** (\`arboard\`) at runtime."
+          } > /tmp/release-notes.md
           gh release create "$TAG" release-assets/* \
             --repo "${{ github.repository }}" \
             --title "ClipSync ${TAG}" \
-            --notes "$NOTES" \
+            --notes-file /tmp/release-notes.md \
             || gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber

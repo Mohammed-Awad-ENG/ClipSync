@@ -167,7 +167,7 @@ export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/sha
 exec "$HERE/usr/bin/clipsync" "$@"
 EOF
   chmod +x "$APPDIR/AppRun"
-  ARCH=x86_64 appimagetool --appimage-extract-and-run "$APPDIR" "$DIST_DIR/ClipSync-v${VERSION}-linux-x86_64.AppImage"
+  ARCH=x86_64 appimagetool "$APPDIR" "$DIST_DIR/ClipSync-v${VERSION}-linux-x86_64.AppImage"
   rm -rf "$APPDIR"
 fi
 

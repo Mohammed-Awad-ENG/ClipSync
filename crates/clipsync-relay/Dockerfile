@@ -4,6 +4,8 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock* ./
 COPY crates/clipsync-proto crates/clipsync-proto
 COPY crates/clipsync-relay crates/clipsync-relay
+COPY crates/clipsync-linux/Cargo.toml crates/clipsync-linux/Cargo.toml
+RUN mkdir -p crates/clipsync-linux/src && touch crates/clipsync-linux/src/lib.rs && echo "fn main() {}" > crates/clipsync-linux/src/main.rs
 RUN cargo build --release --package clipsync-relay
 
 FROM gcr.io/distroless/cc-debian12
