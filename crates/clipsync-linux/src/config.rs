@@ -1,5 +1,7 @@
 use std::{
+    collections::HashMap,
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -57,6 +59,8 @@ pub struct LinuxConfig {
     pub revoked_devices: Vec<String>,
     #[serde(default)]
     pub recent_msg_ids: Vec<String>,
+    #[serde(default)]
+    pub last_seq_by_device: HashMap<String, (u64, u64)>,
 }
 
 impl Default for LinuxConfig {
@@ -85,6 +89,7 @@ impl Default for LinuxConfig {
             known_devices: Vec::new(),
             revoked_devices: Vec::new(),
             recent_msg_ids: Vec::new(),
+            last_seq_by_device: HashMap::new(),
         }
     }
 }
@@ -241,11 +246,21 @@ pub fn load_or_create_lan_tls(paths: &AppPaths, device_name: &str) -> Result<Lan
 }
 
 fn write_secret_file(path: &Path, content: &[u8]) -> Result<()> {
-    fs::write(path, content)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(content)?;
+        Ok(())
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        fs::write(path, content)?;
+        Ok(())
+    }
 }

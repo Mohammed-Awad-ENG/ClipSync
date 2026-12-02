@@ -136,7 +136,7 @@ fn main() -> Result<()> {
                 relay_url: cfg.relay_url.clone(),
                 device_name: cfg.device_name.clone(),
                 lan_addr: detect_local_lan_addr(cfg.lan_port),
-                cert_fp: Some(lan_tls.cert_sha256[..16].to_string()),
+                cert_fp: Some(lan_tls.cert_sha256.clone()),
             }
             .to_uri();
 
@@ -190,7 +190,7 @@ fn setup_engine(paths: AppPaths, relay: Option<String>) -> Result<EngineSetup> {
         relay_url: cfg.relay_url.clone(),
         device_name: cfg.device_name.clone(),
         lan_addr: detect_local_lan_addr(cfg.lan_port),
-        cert_fp: Some(lan_tls.cert_sha256[..16].to_string()),
+        cert_fp: Some(lan_tls.cert_sha256.clone()),
     }
     .to_uri();
 

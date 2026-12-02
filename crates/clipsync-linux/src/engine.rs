@@ -508,6 +508,24 @@ impl SyncEngine {
                 return Ok(());
             }
         }
+        // For PNGs (especially on X11 where arboard re-encodes RGBA -> PNG),
+        // also check the decoded RGBA pixel hash to prevent image bounce-back.
+        let rgba_hash = if let ClipboardItem::Png(ref png) = item {
+            let png_clone = png.clone();
+            tokio::task::spawn_blocking(move || png_rgba_hash(&png_clone))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        if let Some(ref rh) = rgba_hash {
+            let mut dedup = self.dedup.lock().await;
+            if !force && !dedup.should_send(rh) {
+                dedup.record_sent(raw_clip_hash);
+                return Ok(());
+            }
+        }
 
         let keys = self.master_key.derive_keys();
         let device_id = cfg.device_id_bytes()?;
@@ -625,8 +643,16 @@ impl SyncEngine {
         self.mark_device_online(&meta.device_id, Some(&meta.device_name), "Connected");
         {
             let mut cfg = self.config.lock().await;
-            if meta.format != ClipFormat::LanInfo && cfg.recent_msg_ids.contains(&meta.msg_id) {
-                return Ok(());
+            if meta.format != ClipFormat::LanInfo {
+                if cfg.recent_msg_ids.contains(&meta.msg_id) {
+                    return Ok(());
+                }
+                if let Some(&(last_epoch, last_seq)) = cfg.last_seq_by_device.get(&meta.device_id) {
+                    if meta.epoch < last_epoch || (meta.epoch == last_epoch && meta.seq <= last_seq)
+                    {
+                        return Ok(());
+                    }
+                }
             }
             let mut changed = false;
             if let Some(existing) = cfg
@@ -672,14 +698,21 @@ impl SyncEngine {
         }
 
         let mut local_png_hash: Option<String> = None;
+        let mut local_rgba_hash: Option<String> = None;
         let item = match meta.format {
             ClipFormat::Text => {
                 let txt = String::from_utf8(raw_body)?;
                 ClipboardItem::Text(txt)
             }
             ClipFormat::Image => {
-                let png = tokio::task::spawn_blocking(move || webp_to_png(&raw_body)).await??;
+                let (png, rh) = tokio::task::spawn_blocking(move || -> Result<_> {
+                    let png = webp_to_png(&raw_body)?;
+                    let rh = png_rgba_hash(&png);
+                    Ok((png, rh))
+                })
+                .await??;
                 local_png_hash = Some(sha256_hex(&png));
+                local_rgba_hash = rh;
                 ClipboardItem::Png(png)
             }
             ClipFormat::LanInfo => return Ok(()),
@@ -693,9 +726,12 @@ impl SyncEngine {
             if let Some(png_hash) = local_png_hash {
                 dedup.record_sent(png_hash);
             }
+            if let Some(rh) = local_rgba_hash {
+                dedup.record_sent(rh);
+            }
             dedup.record_applied(
                 meta.msg_id.clone(),
-                meta.device_id,
+                meta.device_id.clone(),
                 meta.epoch,
                 meta.seq,
                 meta.sha256,
@@ -704,9 +740,16 @@ impl SyncEngine {
         {
             let mut cfg = self.config.lock().await;
             cfg.recent_msg_ids.push(meta.msg_id);
-            if cfg.recent_msg_ids.len() > 64 {
-                let overflow = cfg.recent_msg_ids.len() - 64;
+            if cfg.recent_msg_ids.len() > 256 {
+                let overflow = cfg.recent_msg_ids.len() - 256;
                 cfg.recent_msg_ids.drain(0..overflow);
+            }
+            let entry = cfg
+                .last_seq_by_device
+                .entry(meta.device_id.clone())
+                .or_insert((0, 0));
+            if meta.epoch > entry.0 || (meta.epoch == entry.0 && meta.seq > entry.1) {
+                *entry = (meta.epoch, meta.seq);
             }
             let _ = cfg.save(&self.paths);
         }
@@ -901,4 +944,10 @@ async fn connect_and_run_relay(
             }
         }
     }
+}
+
+fn png_rgba_hash(png: &[u8]) -> Option<String> {
+    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    let rgba = img.to_rgba8();
+    Some(sha256_hex(rgba.as_raw()))
 }

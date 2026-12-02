@@ -63,19 +63,21 @@ jobs:
         working-directory: clipsync-android
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
           VER="${TAG#v}"
           KEYSTORE_PATH="/tmp/clipsync-release.jks"
-          keytool -genkeypair -v -keystore "$KEYSTORE_PATH" \
-            -storepass "clipsync-ci" -keypass "clipsync-ci" \
-            -alias "clipsync" -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=ClipSync,O=ClipSync,C=US"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
           ./gradlew testDebugUnitTest assembleRelease \
             -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
-            -Pandroid.injected.signing.store.password="clipsync-ci" \
-            -Pandroid.injected.signing.key.alias="clipsync" \
-            -Pandroid.injected.signing.key.password="clipsync-ci"
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+          rm -f "$KEYSTORE_PATH"
           mkdir -p ../dist-android
           cp app/build/outputs/apk/release/app-release.apk "../dist-android/ClipSync-v${VER}-android.apk"
       - uses: actions/upload-artifact@v4

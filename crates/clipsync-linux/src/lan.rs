@@ -162,8 +162,12 @@ async fn handle_lan_client(
     peer_count_tx: tokio::sync::watch::Sender<usize>,
     peer_event_tx: mpsc::Sender<LanPeerEvent>,
 ) -> Result<()> {
-    let tls_stream = acceptor.accept(stream).await?;
-    let ws = accept_async(tls_stream).await?;
+    let tls_stream = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream))
+        .await
+        .context("TLS handshake timed out")??;
+    let ws = tokio::time::timeout(Duration::from_secs(10), accept_async(tls_stream))
+        .await
+        .context("WebSocket handshake timed out")??;
     let (mut ws_tx, mut ws_rx) = ws.split();
 
     let mut nonce = [0u8; 32];

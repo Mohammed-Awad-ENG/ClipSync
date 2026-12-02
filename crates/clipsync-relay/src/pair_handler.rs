@@ -9,7 +9,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         ConnectInfo, State,
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use clipsync_proto::PairControl;
@@ -22,12 +22,36 @@ use crate::state::{PairSession, RelayState};
 const PAIR_TTL: Duration = Duration::from_secs(120);
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
+fn client_ip_from_headers(
+    headers: &HeaderMap,
+    peer: std::net::IpAddr,
+    tls_mode: crate::config::TlsMode,
+) -> std::net::IpAddr {
+    if tls_mode == crate::config::TlsMode::Proxy {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = xff.split(',').next().map(str::trim) {
+                if let Ok(ip) = first.parse::<std::net::IpAddr>() {
+                    return ip;
+                }
+            }
+        }
+        if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+            if let Ok(ip) = xri.trim().parse::<std::net::IpAddr>() {
+                return ip;
+            }
+        }
+    }
+    peer
+}
+
 pub async fn pair_upgrade_handler(
     ws: WebSocketUpgrade,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     State(state): State<Arc<RelayState>>,
 ) -> impl IntoResponse {
-    if state.is_pair_rate_limited(addr.ip()) {
+    let client_ip = client_ip_from_headers(&headers, addr.ip(), state.config.tls_mode);
+    if state.is_pair_rate_limited(client_ip) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             "too many failed pairing attempts",
@@ -37,9 +61,8 @@ pub async fn pair_upgrade_handler(
     let Some(guard) = state.try_acquire_ip(addr.ip()) else {
         return (StatusCode::TOO_MANY_REQUESTS, "too many connections").into_response();
     };
-    let peer_ip = addr.ip();
     ws.max_message_size(64 * 1024)
-        .on_upgrade(move |socket| handle_pair(socket, state, guard, peer_ip))
+        .on_upgrade(move |socket| handle_pair(socket, state, guard, client_ip))
 }
 
 fn generate_pair_code() -> String {

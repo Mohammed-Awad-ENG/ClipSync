@@ -225,8 +225,12 @@ class ClipSyncService : Service() {
             sha256 = CryptoHelper.sha256Hex(rawBytes),
             tsMs = System.currentTimeMillis(),
         )
-        val frame = ProtocolCodec.sealClip(keys.clipEncKey, keys.roomId, deviceId, meta, rawBytes)
-        app.wsManager.sendFrame(frame)
+        runCatching {
+            val frame = ProtocolCodec.sealClip(keys.clipEncKey, keys.roomId, deviceId, meta, rawBytes)
+            app.wsManager.sendFrame(frame)
+        }.onFailure { err ->
+            Timber.w(err, "Failed to send hello")
+        }
     }
 
     private fun sendClip(format: ClipFormat, mime: String, rawBytes: ByteArray) {
