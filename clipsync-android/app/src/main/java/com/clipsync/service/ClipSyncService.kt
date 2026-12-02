@@ -131,9 +131,11 @@ class ClipSyncService : Service() {
         val deviceSeed = app.prefs.getOrCreateDeviceKeySeed()
         val roomPrefix = keys.roomId.copyOfRange(0, 6).toHex()
 
-        val relayUrl = app.prefs.getRelayUrl()
-        if (!relayUrl.contains("relay.clipsync.example")) {
+        val relayUrl = app.prefs.getRelayUrl().trim()
+        if (relayUrl.isNotEmpty()) {
             app.wsManager.startRelay(relayUrl, keys, deviceId, deviceSeed)
+        } else {
+            app.appendLog("INFO", "No relay configured. Same-network sync still works.")
         }
         app.prefs.getLanHint()?.takeIf { it.certFpPrefix?.length == 64 }?.let { savedPeer ->
             app.wsManager.connectLan(savedPeer, keys, deviceId, deviceSeed)

@@ -32,5 +32,6 @@ class ProtocolAndUrlTest {
         assertFalse(WebSocketManager.isAllowedRelayUrlStatic("ws://172.15.0.1:8080/ws"))
         assertFalse(WebSocketManager.isAllowedRelayUrlStatic("ws://172.32.0.1:8080/ws"))
         assertFalse(WebSocketManager.isAllowedRelayUrlStatic("ws://8.8.8.8:8080/ws"))
+        assertFalse(WebSocketManager.isAllowedRelayUrlStatic(""))
     }
 }

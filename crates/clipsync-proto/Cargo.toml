@@ -17,6 +17,7 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 url.workspace = true
-uuid.workspace = true
-x25519-dalek.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+x25519-dalek.workspace = true

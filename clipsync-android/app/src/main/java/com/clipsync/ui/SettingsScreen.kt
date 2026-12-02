@@ -84,6 +84,13 @@ fun SettingsScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (relayUrl.isBlank()) {
+            Text(
+                "No relay configured. Same-network sync still works.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         OutlinedButton(
             onClick = { app.prefs.setRelayUrl(relayUrl) },
             modifier = Modifier.fillMaxWidth(),

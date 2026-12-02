@@ -3,7 +3,6 @@
   "room_pk_hex": "e3dadf5ca0d4255f81670a4f94afe0d911347cbdf9f2355b9f5017a5d9638e7f",
   "room_id_hex": "279e9e5e2a9f067d7c4f796488349a27cab06341d7531648243479dd41310231",
   "clip_enc_key_hex": "71cd15d667063dcef070f37f882fa576250e23daa3a22b225463d831e2b3a792",
-  "lan_token_hex": "840e375a98b4ab46ab5db47c238c48cd4dbfa39c449877f4585ed425a1a8a49b",
   "auth_nonce_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "device_id_hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "auth_sig_hex": "bd05a4c4e74d2bf47610dceec9007f9d45b7afe3543ef36e860b61c931e5f78e674cc65fb3553b97ef2cf2db2bc1086ffed6dc07654bf029679fc50a62effb08",

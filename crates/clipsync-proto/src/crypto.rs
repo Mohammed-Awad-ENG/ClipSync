@@ -12,7 +12,6 @@ use crate::error::ProtoError;
 
 const INFO_ROOM_ED25519: &[u8] = b"clipsync/v1/room-ed25519";
 const INFO_CLIP_ENC: &[u8] = b"clipsync/v1/clip-aes-256-gcm";
-const INFO_LAN_TOKEN: &[u8] = b"clipsync/v1/lan-token";
 const INFO_SAS: &[u8] = b"clipsync/v1/sas";
 const INFO_PAIR_KEY: &[u8] = b"clipsync/v1/pair-key";
 const AUTH_DOMAIN: &[u8] = b"clipsync/v1/auth";
@@ -58,16 +57,11 @@ impl MasterKey {
         hk.expand(INFO_CLIP_ENC, &mut clip_enc_key)
             .expect("32 bytes is valid HKDF length");
 
-        let mut lan_token = [0u8; 32];
-        hk.expand(INFO_LAN_TOKEN, &mut lan_token)
-            .expect("32 bytes is valid HKDF length");
-
         DerivedKeys {
             signing_key,
             room_pk,
             room_id,
             clip_enc_key,
-            lan_token,
         }
     }
 }
@@ -78,13 +72,11 @@ pub struct DerivedKeys {
     pub room_pk: [u8; 32],
     pub room_id: [u8; 32],
     pub clip_enc_key: [u8; 32],
-    pub lan_token: [u8; 32],
 }
 
 impl Drop for DerivedKeys {
     fn drop(&mut self) {
         self.clip_enc_key.zeroize();
-        self.lan_token.zeroize();
     }
 }
 

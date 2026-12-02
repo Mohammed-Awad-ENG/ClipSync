@@ -77,7 +77,7 @@ impl Default for LinuxConfig {
             .unwrap_or_else(|| "linux-desktop".into());
 
         Self {
-            relay_url: "wss://relay.clipsync.example/ws".into(),
+            relay_url: String::new(),
             device_id: hex::encode(id),
             device_name: host,
             lan_port: 8765,
@@ -383,5 +383,11 @@ mod tests {
         );
         let updated_toml = fs::read_to_string(&paths.config_file).unwrap();
         assert!(!updated_toml.contains("device_sk_hex"));
+    }
+
+    #[test]
+    fn test_default_relay_url_empty() {
+        let cfg = LinuxConfig::default();
+        assert!(cfg.relay_url.is_empty());
     }
 }

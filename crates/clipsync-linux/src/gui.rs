@@ -666,9 +666,12 @@ pub fn launch_gtk_gui(
         let relay_title = Label::new(Some("Internet sync server"));
         relay_title.add_css_class("title-lg");
         relay_title.set_halign(Align::Start);
-        let relay_hint = Label::new(Some(
-            "Only needed if your phone and laptop are on different Wi-Fi networks.",
-        ));
+        let relay_hint_text = if status_rx.borrow().relay_url.trim().is_empty() {
+            "No relay configured. Same-network sync still works."
+        } else {
+            "Only needed if your phone and laptop are on different Wi-Fi networks."
+        };
+        let relay_hint = Label::new(Some(relay_hint_text));
         relay_hint.add_css_class("muted");
         relay_hint.set_halign(Align::Start);
         relay_hint.set_wrap(true);

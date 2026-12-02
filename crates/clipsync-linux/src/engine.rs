@@ -864,6 +864,11 @@ async fn run_relay_client(
     relay_connected_tx: watch::Sender<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
+    if relay_url.trim().is_empty() {
+        info!("No relay configured. Same-network sync still works.");
+        let _ = relay_connected_tx.send(false);
+        return;
+    }
     let mut backoff_secs = 1u64;
 
     loop {

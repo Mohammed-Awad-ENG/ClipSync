@@ -68,7 +68,7 @@ class ClipSyncPrefs(context: Context) {
         prefs.getString(KEY_DEVICE_NAME, null) ?: "${Build.MANUFACTURER} ${Build.MODEL}"
 
     fun getRelayUrl(): String =
-        prefs.getString(KEY_RELAY_URL, null) ?: "wss://relay.clipsync.example/ws"
+        prefs.getString(KEY_RELAY_URL, null) ?: ""
 
     fun setRelayUrl(url: String) {
         prefs.edit().putString(KEY_RELAY_URL, url.trim()).apply()

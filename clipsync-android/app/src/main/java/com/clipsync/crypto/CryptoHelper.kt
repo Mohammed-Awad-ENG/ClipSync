@@ -21,13 +21,11 @@ data class DerivedKeys(
     val roomPk: ByteArray,
     val roomId: ByteArray,
     val clipEncKey: ByteArray,
-    val lanToken: ByteArray,
 )
 
 object CryptoHelper {
     private val INFO_ROOM_ED25519 = "clipsync/v1/room-ed25519".toByteArray(Charsets.UTF_8)
     private val INFO_CLIP_ENC = "clipsync/v1/clip-aes-256-gcm".toByteArray(Charsets.UTF_8)
-    private val INFO_LAN_TOKEN = "clipsync/v1/lan-token".toByteArray(Charsets.UTF_8)
     private val INFO_SAS = "clipsync/v1/sas".toByteArray(Charsets.UTF_8)
     private val INFO_PAIR_KEY = "clipsync/v1/pair-key".toByteArray(Charsets.UTF_8)
     private val AUTH_DOMAIN = "clipsync/v1/auth".toByteArray(Charsets.UTF_8)
@@ -51,13 +49,11 @@ object CryptoHelper {
         val roomPk = priv.generatePublicKey().encoded
         val roomId = sha256(roomPk)
         val clipEncKey = hkdfExpand(masterKey, INFO_CLIP_ENC, 32)
-        val lanToken = hkdfExpand(masterKey, INFO_LAN_TOKEN, 32)
         return DerivedKeys(
             ed25519Seed = edSeed,
             roomPk = roomPk,
             roomId = roomId,
             clipEncKey = clipEncKey,
-            lanToken = lanToken,
         )
     }
 

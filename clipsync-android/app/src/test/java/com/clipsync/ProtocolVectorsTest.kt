@@ -24,7 +24,6 @@ data class TestVectors(
     @SerialName("room_pk_hex") val roomPkHex: String,
     @SerialName("room_id_hex") val roomIdHex: String,
     @SerialName("clip_enc_key_hex") val clipEncKeyHex: String,
-    @SerialName("lan_token_hex") val lanTokenHex: String,
     @SerialName("auth_nonce_hex") val authNonceHex: String,
     @SerialName("device_id_hex") val deviceIdHex: String,
     @SerialName("auth_sig_hex") val authSigHex: String,
@@ -60,7 +59,6 @@ class ProtocolVectorsTest {
         assertEquals(v.roomPkHex, keys.roomPk.toHex())
         assertEquals(v.roomIdHex, keys.roomId.toHex())
         assertEquals(v.clipEncKeyHex, keys.clipEncKey.toHex())
-        assertEquals(v.lanTokenHex, keys.lanToken.toHex())
 
         val sig = CryptoHelper.signAuthChallenge(
             keys.ed25519Seed,
