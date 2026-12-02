@@ -61,6 +61,8 @@ pub struct LinuxConfig {
     pub recent_msg_ids: Vec<String>,
     #[serde(default)]
     pub last_seq_by_device: HashMap<String, (u64, u64)>,
+    #[serde(default, rename = "device_sk_hex", skip_serializing)]
+    pub legacy_device_sk_hex: Option<String>,
 }
 
 impl Default for LinuxConfig {
@@ -92,6 +94,7 @@ impl Default for LinuxConfig {
             revoked_devices: Vec::new(),
             recent_msg_ids: Vec::new(),
             last_seq_by_device: HashMap::new(),
+            legacy_device_sk_hex: None,
         }
     }
 }
@@ -146,7 +149,9 @@ impl LinuxConfig {
         ensure_private_dir(&paths.config_dir)?;
         if paths.config_file.exists() {
             let raw = fs::read_to_string(&paths.config_file)?;
-            Ok(toml::from_str(&raw)?)
+            let mut cfg: Self = toml::from_str(&raw)?;
+            migrate_legacy_device_key(paths, &mut cfg)?;
+            Ok(cfg)
         } else {
             let cfg = Self::default();
             cfg.save(paths)?;
@@ -171,6 +176,7 @@ impl LinuxConfig {
 
 pub fn load_or_create_device_key(paths: &AppPaths, cfg: &mut LinuxConfig) -> Result<[u8; 32]> {
     ensure_private_dir(&paths.config_dir)?;
+    migrate_legacy_device_key(paths, cfg)?;
     if paths.device_key_file.exists() {
         let raw = fs::read_to_string(&paths.device_key_file)?;
         let bytes = hex::decode(raw.trim())?;
@@ -283,6 +289,23 @@ pub fn load_or_create_lan_tls(paths: &AppPaths, device_name: &str) -> Result<Lan
     })
 }
 
+fn migrate_legacy_device_key(paths: &AppPaths, cfg: &mut LinuxConfig) -> Result<()> {
+    let Some(raw_hex) = cfg.legacy_device_sk_hex.take() else {
+        return Ok(());
+    };
+    let trimmed = raw_hex.trim();
+    if !paths.device_key_file.exists() && !trimmed.is_empty() {
+        let bytes = hex::decode(trimmed).context("invalid legacy device_sk_hex")?;
+        let seed: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("legacy device_sk_hex must be 32 bytes hex"))?;
+        write_secret_file(&paths.device_key_file, trimmed.as_bytes())?;
+        cfg.device_id = hex::encode(derive_device_id(&device_pk_from_seed(&seed)));
+    }
+    cfg.save(paths)?;
+    Ok(())
+}
+
 fn write_secret_file(path: &Path, content: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
@@ -300,5 +323,65 @@ fn write_secret_file(path: &Path, content: &[u8]) -> Result<()> {
     {
         fs::write(path, content)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_migrate_legacy_device_sk_hex() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_dir(dir.path());
+        let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let base_toml = toml::to_string_pretty(&LinuxConfig::default()).unwrap();
+        fs::write(
+            &paths.config_file,
+            format!("device_sk_hex = \"{key_hex}\"\n{base_toml}"),
+        )
+        .unwrap();
+
+        let cfg = LinuxConfig::load_or_create(&paths).unwrap();
+        assert!(paths.device_key_file.exists());
+        assert_eq!(fs::read_to_string(&paths.device_key_file).unwrap(), key_hex);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&paths.device_key_file)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let updated_toml = fs::read_to_string(&paths.config_file).unwrap();
+        assert!(!updated_toml.contains("device_sk_hex"));
+        assert!(!cfg.device_id.is_empty());
+    }
+
+    #[test]
+    fn test_migrate_keeps_existing_device_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_dir(dir.path());
+        let existing_hex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let old_hex = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        fs::write(&paths.device_key_file, existing_hex).unwrap();
+        let base_toml = toml::to_string_pretty(&LinuxConfig::default()).unwrap();
+        fs::write(
+            &paths.config_file,
+            format!("device_sk_hex = \"{old_hex}\"\n{base_toml}"),
+        )
+        .unwrap();
+
+        let _cfg = LinuxConfig::load_or_create(&paths).unwrap();
+        assert_eq!(
+            fs::read_to_string(&paths.device_key_file).unwrap(),
+            existing_hex
+        );
+        let updated_toml = fs::read_to_string(&paths.config_file).unwrap();
+        assert!(!updated_toml.contains("device_sk_hex"));
     }
 }
