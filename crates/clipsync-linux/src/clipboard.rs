@@ -114,6 +114,150 @@ impl ClipboardBackend for WaylandClipboardBackend {
     }
 }
 
+pub fn should_skip_clipboard_targets(targets: &[(&str, &[u8])]) -> bool {
+    for &(name, val) in targets {
+        let lower_name = name.trim().to_ascii_lowercase();
+        let val_str = String::from_utf8_lossy(val).trim().to_ascii_lowercase();
+        if lower_name == "x-kde-passwordmanagerhint" && val_str == "secret" {
+            return true;
+        }
+        if (lower_name == "clipboard_manager_hint" || lower_name == "x-password-manager-hint")
+            && (val_str == "secret" || val_str == "1" || val_str == "true")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn x11_read_selection_target(
+    conn: &x11rb::rust_connection::RustConnection,
+    win: u32,
+    clipboard_atom: u32,
+    target_atom: u32,
+    prop_atom: u32,
+) -> Option<Vec<u8>> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, EventMask, PropMode};
+    use x11rb::protocol::Event;
+
+    let _ = conn.delete_property(win, prop_atom);
+    conn.convert_selection(
+        win,
+        clipboard_atom,
+        target_atom,
+        prop_atom,
+        x11rb::CURRENT_TIME,
+    )
+    .ok()?;
+    conn.flush().ok()?;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(120);
+    while std::time::Instant::now() < deadline {
+        while let Ok(Some(ev)) = conn.poll_for_event() {
+            if let Event::SelectionNotify(notify) = ev {
+                if notify.property == x11rb::NONE {
+                    return None;
+                }
+                let reply = conn
+                    .get_property(false, win, prop_atom, AtomEnum::ANY, 0, 1024 * 64)
+                    .ok()?
+                    .reply()
+                    .ok()?;
+                let _ = conn.delete_property(win, prop_atom);
+                return Some(reply.value);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let _ = conn.change_window_attributes(
+        win,
+        &x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
+    );
+    let _ = conn.change_property(PropMode::REPLACE, win, prop_atom, AtomEnum::ANY, 8, 0, &[]);
+    None
+}
+
+fn x11_clipboard_is_secret() -> bool {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, WindowClass};
+
+    let Ok((conn, screen_num)) = x11rb::connect(None) else {
+        return false;
+    };
+    let screen = &conn.setup().roots[screen_num];
+    let Ok(win) = conn.generate_id() else {
+        return false;
+    };
+    if conn
+        .create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            win,
+            screen.root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .is_err()
+    {
+        return false;
+    }
+
+    let result = (|| {
+        let clip_atom = conn
+            .intern_atom(false, b"CLIPBOARD")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let targets_atom = conn.intern_atom(false, b"TARGETS").ok()?.reply().ok()?.atom;
+        let prop_atom = conn
+            .intern_atom(false, b"CLIPSYNC_SEL_PROP")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+
+        let targets_raw =
+            x11_read_selection_target(&conn, win, clip_atom, targets_atom, prop_atom)?;
+        let mut collected: Vec<(String, Vec<u8>)> = Vec::new();
+        for chunk in targets_raw.as_chunks::<4>().0 {
+            let atom = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if let Ok(cookie) = conn.get_atom_name(atom) {
+                if let Ok(name_reply) = cookie.reply() {
+                    let name = String::from_utf8_lossy(&name_reply.name).into_owned();
+                    let lower = name.trim().to_ascii_lowercase();
+                    if lower == "x-kde-passwordmanagerhint"
+                        || lower == "clipboard_manager_hint"
+                        || lower == "x-password-manager-hint"
+                    {
+                        if let Some(val) =
+                            x11_read_selection_target(&conn, win, clip_atom, atom, prop_atom)
+                        {
+                            collected.push((name, val));
+                        }
+                    }
+                }
+            }
+        }
+        let refs: Vec<(&str, &[u8])> = collected
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.as_slice()))
+            .collect();
+        Some(should_skip_clipboard_targets(&refs))
+    })()
+    .unwrap_or(false);
+
+    let _ = conn.destroy_window(win);
+    let _ = conn.flush();
+    result
+}
+
 pub struct ArboardClipboardBackend {
     cb: Mutex<arboard::Clipboard>,
 }
@@ -132,6 +276,9 @@ impl ClipboardBackend for ArboardClipboardBackend {
     }
 
     fn read_current(&self) -> Result<Option<ClipboardItem>> {
+        if x11_clipboard_is_secret() {
+            return Ok(None);
+        }
         let mut cb = self.cb.lock().unwrap();
         if let Ok(img) = cb.get_image() {
             if let Some(rgba) =
@@ -205,5 +352,34 @@ pub fn create_default_backend() -> Box<dyn ClipboardBackend> {
             );
             Box::new(WaylandClipboardBackend)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_skip_clipboard_targets;
+
+    #[test]
+    fn test_should_skip_clipboard_targets() {
+        assert!(!should_skip_clipboard_targets(&[
+            ("UTF8_STRING", b"hello"),
+            ("text/plain", b"hello"),
+        ]));
+        assert!(should_skip_clipboard_targets(&[
+            ("UTF8_STRING", b"my-password"),
+            ("x-kde-passwordManagerHint", b"secret"),
+        ]));
+        assert!(should_skip_clipboard_targets(&[(
+            "CLIPBOARD_MANAGER_HINT",
+            b"secret"
+        )]));
+        assert!(should_skip_clipboard_targets(&[(
+            "x-password-manager-hint",
+            b"1"
+        )]));
+        assert!(!should_skip_clipboard_targets(&[(
+            "x-kde-passwordManagerHint",
+            b"public"
+        )]));
     }
 }

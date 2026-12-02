@@ -39,6 +39,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 webp.workspace = true
 wl-clipboard-rs.workspace = true
+x11rb = "0.13"
 x25519-dalek.workspace = true
 zbus = "5"
 
