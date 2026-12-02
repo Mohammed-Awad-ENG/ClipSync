@@ -63,12 +63,21 @@ data class OuterControlEnvelope(
     @SerialName("room_pk") val roomPk: String? = null,
     @SerialName("device_id") val deviceId: String? = null,
     val sig: String? = null,
-    @SerialName("device_pk") val devicePk: String? = null,
-    @SerialName("device_sig") val deviceSig: String? = null,
     @SerialName("peer_count") val peerCount: Int? = null,
     val code: String? = null,
     val message: String? = null,
     @SerialName("ts_ms") val tsMs: Long? = null,
+)
+
+@Serializable
+data class AuthResponseEnvelope(
+    val op: String = "auth_response",
+    @SerialName("room_id") val roomId: String,
+    @SerialName("room_pk") val roomPk: String,
+    @SerialName("device_id") val deviceId: String,
+    val sig: String,
+    @SerialName("device_pk") val devicePk: String,
+    @SerialName("device_sig") val deviceSig: String,
 )
 
 @Serializable

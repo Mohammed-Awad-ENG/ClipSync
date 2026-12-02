@@ -4,6 +4,7 @@ import com.clipsync.crypto.CryptoHelper
 import com.clipsync.crypto.CryptoHelper.hexToBytes
 import com.clipsync.crypto.CryptoHelper.toHex
 import com.clipsync.crypto.DerivedKeys
+import com.clipsync.protocol.AuthResponseEnvelope
 import com.clipsync.protocol.ForwardFrame
 import com.clipsync.protocol.OuterControlEnvelope
 import com.clipsync.protocol.PairControlEnvelope
@@ -71,7 +72,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
     @Volatile
     private var activeDeviceId: ByteArray? = null
 
-    fun startRelay(relayUrl: String, keys: DerivedKeys, deviceId: ByteArray, deviceSeed: ByteArray? = null) {
+    fun startRelay(relayUrl: String, keys: DerivedKeys, deviceId: ByteArray, deviceSeed: ByteArray) {
         stopRelay()
         if (!isAllowedRelayUrl(relayUrl)) {
             Timber.w("Refusing insecure ws:// relay URL for non-LAN host: %s", relayUrl)
@@ -105,10 +106,9 @@ class WebSocketManager(private val scope: CoroutineScope) {
                                         nonceBytes,
                                         deviceId,
                                     )
-                                    val devicePkHex = deviceSeed?.let { CryptoHelper.devicePublicKey(it).toHex() }
-                                    val deviceSigHex = deviceSeed?.let { CryptoHelper.signDeviceAuth(it, nonceBytes, keys.roomId).toHex() }
-                                    val resp = OuterControlEnvelope(
-                                        op = "auth_response",
+                                    val devicePkHex = CryptoHelper.devicePublicKey(deviceSeed).toHex()
+                                    val deviceSigHex = CryptoHelper.signDeviceAuth(deviceSeed, nonceBytes, keys.roomId).toHex()
+                                    val resp = AuthResponseEnvelope(
                                         roomId = keys.roomId.toHex(),
                                         roomPk = keys.roomPk.toHex(),
                                         deviceId = deviceId.toHex(),
@@ -116,7 +116,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
                                         devicePk = devicePkHex,
                                         deviceSig = deviceSigHex,
                                     )
-                                    webSocket.send(ProtocolJson.encodeToString(OuterControlEnvelope.serializer(), resp))
+                                    webSocket.send(ProtocolJson.encodeToString(AuthResponseEnvelope.serializer(), resp))
                                 }
                                 "auth_ok" -> {
                                     authenticated = true
@@ -167,7 +167,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
         }
     }
 
-    fun connectLan(peer: DiscoveredLanPeer, keys: DerivedKeys, deviceId: ByteArray, deviceSeed: ByteArray? = null) {
+    fun connectLan(peer: DiscoveredLanPeer, keys: DerivedKeys, deviceId: ByteArray, deviceSeed: ByteArray) {
         stopLan()
         val fpPrefix = peer.certFpPrefix ?: return
         val client = buildPinnedLanClient(fpPrefix)
@@ -198,10 +198,9 @@ class WebSocketManager(private val scope: CoroutineScope) {
                                         nonceBytes,
                                         deviceId,
                                     )
-                                    val devicePkHex = deviceSeed?.let { CryptoHelper.devicePublicKey(it).toHex() }
-                                    val deviceSigHex = deviceSeed?.let { CryptoHelper.signDeviceAuth(it, nonceBytes, keys.roomId).toHex() }
-                                    val resp = OuterControlEnvelope(
-                                        op = "auth_response",
+                                    val devicePkHex = CryptoHelper.devicePublicKey(deviceSeed).toHex()
+                                    val deviceSigHex = CryptoHelper.signDeviceAuth(deviceSeed, nonceBytes, keys.roomId).toHex()
+                                    val resp = AuthResponseEnvelope(
                                         roomId = keys.roomId.toHex(),
                                         roomPk = keys.roomPk.toHex(),
                                         deviceId = deviceId.toHex(),
@@ -209,7 +208,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
                                         devicePk = devicePkHex,
                                         deviceSig = deviceSigHex,
                                     )
-                                    webSocket.send(ProtocolJson.encodeToString(OuterControlEnvelope.serializer(), resp))
+                                    webSocket.send(ProtocolJson.encodeToString(AuthResponseEnvelope.serializer(), resp))
                                 }
                                 "auth_ok" -> {
                                     authenticated = true
@@ -285,17 +284,30 @@ class WebSocketManager(private val scope: CoroutineScope) {
         _connectionState.value = ConnectionState.DISABLED
     }
 
-    private fun isAllowedRelayUrl(url: String): Boolean {
-        if (url.startsWith("wss://", ignoreCase = true)) return true
-        if (!url.startsWith("ws://", ignoreCase = true)) return false
-        val host = url.removePrefix("ws://").substringBefore('/').substringBefore(':').lowercase()
-        return host == "localhost" ||
-            host == "127.0.0.1" ||
-            host == "10.0.2.2" ||
-            host == "::1" ||
-            host.endsWith(".local") ||
-            host.startsWith("192.168.") ||
-            host.startsWith("10.")
+    private fun isAllowedRelayUrl(url: String): Boolean = isAllowedRelayUrlStatic(url)
+
+    companion object {
+        fun isAllowedRelayUrlStatic(url: String): Boolean {
+            if (url.startsWith("wss://", ignoreCase = true)) return true
+            if (!url.startsWith("ws://", ignoreCase = true)) return false
+            val host = url.removePrefix("ws://").substringBefore('/').substringBefore(':').lowercase()
+            if (host == "localhost" ||
+                host == "127.0.0.1" ||
+                host == "10.0.2.2" ||
+                host == "::1" ||
+                host.endsWith(".local") ||
+                host.startsWith("192.168.") ||
+                host.startsWith("10.")
+            ) {
+                return true
+            }
+            val parts = host.split('.')
+            if (parts.size == 4 && parts[0] == "172") {
+                val second = parts[1].toIntOrNull()
+                if (second != null && second in 16..31) return true
+            }
+            return false
+        }
     }
 
     private fun buildPinnedLanClient(expectedFpPrefix: String): OkHttpClient {

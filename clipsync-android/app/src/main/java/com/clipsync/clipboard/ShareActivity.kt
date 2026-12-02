@@ -98,7 +98,7 @@ class ShareActivity : Activity() {
         }
         val st = app.wsManager.connectionState.value
         val connected = st == ConnectionState.CONNECTED_LAN || st == ConnectionState.CONNECTED_RELAY
-        val msg = if (connected) "Sent to ClipSync" else "Queued for ClipSync (connecting...)"
+        val msg = if (connected) "Sent" else "Queued, will send when connected"
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
@@ -121,10 +121,8 @@ class ShareActivity : Activity() {
             withContext(Dispatchers.Main) {
                 val msg = when {
                     sentCount == 0 -> "ClipSync: Unable to read image"
-                    sentCount == 1 && connected -> "Sent image to ClipSync"
-                    sentCount == 1 -> "Queued image for ClipSync (connecting...)"
-                    connected -> "Sent $sentCount images to ClipSync"
-                    else -> "Queued $sentCount images for ClipSync (connecting...)"
+                    connected -> "Sent"
+                    else -> "Queued, will send when connected"
                 }
                 Toast.makeText(this@ShareActivity, msg, Toast.LENGTH_SHORT).show()
                 finishAndRemoveTask()

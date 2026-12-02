@@ -46,7 +46,7 @@ class ClipSyncService : Service() {
 
     private var collectorsJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    private val pendingOutgoing = ArrayDeque<Triple<ClipFormat, String, ByteArray>>()
+    private val pendingQueue by lazy { PendingOutgoingQueue(File(filesDir, "pending_outgoing.json")) }
     private val skewWarnLimiter = SkewWarnLimiter()
 
     private val app: ClipSyncApp get() = application as ClipSyncApp
@@ -98,13 +98,15 @@ class ClipSyncService : Service() {
                         val file = File(path)
                         val bytes = if (file.length() > ProtocolConstants.MAX_DECOMPRESSED_BYTES) {
                             app.appendLog("ERR", "Image too large (${file.length()} B)")
+                            runCatching { file.delete() }
                             null
                         } else {
                             runCatching { file.readBytes() }.getOrNull()
                         }
-                        runCatching { file.delete() }
                         if (bytes != null && bytes.isNotEmpty()) {
-                            sendClip(ClipFormat.IMAGE, "image/webp", bytes)
+                            sendClip(ClipFormat.IMAGE, "image/webp", bytes, path)
+                        } else {
+                            runCatching { file.delete() }
                         }
                     }
                 }
@@ -268,18 +270,21 @@ class ClipSyncService : Service() {
     }
 
     private fun flushPendingOutgoing() {
-        val toSend = synchronized(pendingOutgoing) {
-            if (pendingOutgoing.isEmpty()) return
-            pendingOutgoing.toList().also { pendingOutgoing.clear() }
-        }
-        for ((format, mime, rawBytes) in toSend) {
-            sendClip(format, mime, rawBytes)
+        val toSend = pendingQueue.drainAll()
+        for (item in toSend) {
+            sendClip(item.format, item.mime, item.rawBytes, item.sourceFilePath)
         }
     }
 
-    private fun sendClip(format: ClipFormat, mime: String, rawBytes: ByteArray) {
+    private fun sendClip(
+        format: ClipFormat,
+        mime: String,
+        rawBytes: ByteArray,
+        sourceFilePath: String? = null,
+    ) {
         if (rawBytes.size > ProtocolConstants.MAX_DECOMPRESSED_BYTES) {
             app.appendLog("ERR", "Clip too large (${rawBytes.size} B)")
+            if (sourceFilePath != null) runCatching { File(sourceFilePath).delete() }
             return
         }
         val mk = app.prefs.getMasterKey() ?: return
@@ -287,7 +292,10 @@ class ClipSyncService : Service() {
         val deviceId = app.prefs.getOrCreateDeviceId()
         val hash = CryptoHelper.sha256Hex(rawBytes)
 
-        if (!app.deduplicator.shouldSend(hash)) return
+        if (!app.deduplicator.shouldSend(hash)) {
+            if (sourceFilePath != null) runCatching { File(sourceFilePath).delete() }
+            return
+        }
 
         val frame = runCatching {
             val (compression, wireBody) = ProtocolCodec.compressIfNeeded(format, rawBytes)
@@ -312,13 +320,33 @@ class ClipSyncService : Service() {
         if (app.wsManager.sendFrame(frame)) {
             app.deduplicator.recordSent(hash)
             app.appendLog("OUT", "${format.name} (${rawBytes.size} B)")
+            if (sourceFilePath != null) runCatching { File(sourceFilePath).delete() }
         } else {
-            synchronized(pendingOutgoing) {
-                while (pendingOutgoing.size >= 5) pendingOutgoing.removeFirst()
-                pendingOutgoing.addLast(Triple(format, mime, rawBytes))
+            val evicted = pendingQueue.enqueue(format, mime, rawBytes, sourceFilePath)
+            if (evicted) {
+                showQueueDroppedNotification()
             }
             app.appendLog("WAIT", "Queued ${format.name} until connected")
         }
+    }
+
+    private fun showQueueDroppedNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val msg = "A queued clip was dropped because the queue is full."
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_tile_sync)
+            .setContentTitle("ClipSync queue full")
+            .setContentText(msg)
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(NOTIF_ID + 2, notif)
     }
 
     private fun registerNetworkCallback(roomPrefix: String) {
