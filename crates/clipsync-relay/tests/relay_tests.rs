@@ -45,15 +45,20 @@ async fn connect_and_auth(
     };
     let nonce_bytes: [u8; 32] = hex::decode(nonce).unwrap().try_into().unwrap();
     let keys = mk.derive_keys();
-    let sig = sign_auth_challenge(&keys.signing_key, &nonce_bytes, &device_id);
+    let mut dseed = [0u8; 32];
+    dseed[..16].copy_from_slice(&device_id);
+    let dpk = clipsync_proto::device_pk_from_seed(&dseed);
+    let actual_id = clipsync_proto::derive_device_id(&dpk);
+    let sig = sign_auth_challenge(&keys.signing_key, &nonce_bytes, &actual_id);
+    let dsig = clipsync_proto::sign_device_auth_from_seed(&dseed, &nonce_bytes, &keys.room_id);
 
     let resp = OuterControl::AuthResponse {
         room_id: hex::encode(keys.room_id),
         room_pk: hex::encode(keys.room_pk),
-        device_id: hex::encode(device_id),
+        device_id: hex::encode(actual_id),
         sig: hex::encode(sig),
-        device_pk: None,
-        device_sig: None,
+        device_pk: hex::encode(dpk),
+        device_sig: hex::encode(dsig),
     };
     ws.send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
         .await
@@ -76,10 +81,20 @@ async fn test_relay_forwarding_and_offline_catchup() {
     let mk = MasterKey::generate();
     let keys = mk.derive_keys();
 
-    let dev_a = [0x01; 16];
-    let dev_b = [0x02; 16];
+    let dev_a_seed = [0x01; 16];
+    let dev_b_seed = [0x02; 16];
+    let dev_a = {
+        let mut s = [0u8; 32];
+        s[..16].copy_from_slice(&dev_a_seed);
+        clipsync_proto::derive_device_id(&clipsync_proto::device_pk_from_seed(&s))
+    };
+    let dev_b = {
+        let mut s = [0u8; 32];
+        s[..16].copy_from_slice(&dev_b_seed);
+        clipsync_proto::derive_device_id(&clipsync_proto::device_pk_from_seed(&s))
+    };
 
-    let mut ws_a = connect_and_auth(addr, &mk, dev_a).await;
+    let mut ws_a = connect_and_auth(addr, &mk, dev_a_seed).await;
 
     // Peer A sends while Peer B is offline -> should buffer
     let body = b"buffered clip from linux";
@@ -103,7 +118,7 @@ async fn test_relay_forwarding_and_offline_catchup() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     // Peer B connects -> receives buffered frame immediately
-    let mut ws_b = connect_and_auth(addr, &mk, dev_b).await;
+    let mut ws_b = connect_and_auth(addr, &mk, dev_b_seed).await;
     let msg = ws_b.next().await.unwrap().unwrap();
     let Message::Binary(bin) = msg else {
         panic!("expected binary catch-up frame");
@@ -155,8 +170,8 @@ async fn test_relay_auth_rejects_forged_signature() {
         room_pk: hex::encode(keys.room_pk),
         device_id: hex::encode([0x99; 16]),
         sig: hex::encode([0x00; 64]),
-        device_pk: None,
-        device_sig: None,
+        device_pk: hex::encode([0x11; 32]),
+        device_sig: hex::encode([0x00; 64]),
     };
     ws.send(Message::Text(
         serde_json::to_string(&forged).unwrap().into(),

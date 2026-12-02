@@ -6,7 +6,13 @@ pub mod ws_handler;
 
 use std::sync::Arc;
 
-use axum::{extract::State, routing::get, Json, Router};
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::get,
+    Json, Router,
+};
 use serde_json::json;
 
 use crate::{
@@ -22,14 +28,23 @@ pub fn build_router(state: Arc<RelayState>) -> Router {
         .with_state(state)
 }
 
-async fn healthz_handler(State(state): State<Arc<RelayState>>) -> Json<serde_json::Value> {
-    Json(json!({
-        "status": "ok",
-        "rooms": state.rooms.len(),
-        "connections": state.metrics.active_connections.get(),
-    }))
+async fn healthz_handler() -> Json<serde_json::Value> {
+    Json(json!({ "status": "ok" }))
 }
 
-async fn metrics_handler(State(state): State<Arc<RelayState>>) -> String {
-    state.metrics.render()
+async fn metrics_handler(
+    State(state): State<Arc<RelayState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let Some(ref expected) = state.config.metrics_token else {
+        return (StatusCode::NOT_FOUND, "metrics disabled").into_response();
+    };
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "));
+    if auth != Some(expected.as_str()) {
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+    }
+    (StatusCode::OK, state.metrics.render()).into_response()
 }

@@ -38,6 +38,9 @@ pub struct RelayConfig {
 
     #[arg(long, env = "CLIPSYNC_MAX_CONNS_PER_IP", default_value_t = 32)]
     pub max_conns_per_ip: usize,
+
+    #[arg(long, env = "CLIPSYNC_METRICS_TOKEN")]
+    pub metrics_token: Option<String>,
 }
 
 impl Default for RelayConfig {
@@ -51,6 +54,7 @@ impl Default for RelayConfig {
             buffer_max_bytes: 8 * 1024 * 1024,
             buffer_ttl_secs: 900,
             max_conns_per_ip: 32,
+            metrics_token: None,
         }
     }
 }

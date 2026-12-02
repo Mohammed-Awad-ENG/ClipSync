@@ -93,7 +93,12 @@ class ClipSyncService : Service() {
                 if (!path.isNullOrEmpty()) {
                     serviceScope.launch(Dispatchers.IO) {
                         val file = File(path)
-                        val bytes = runCatching { file.readBytes() }.getOrNull()
+                        val bytes = if (file.length() > ProtocolConstants.MAX_DECOMPRESSED_BYTES) {
+                            app.appendLog("ERR", "Image too large (${file.length()} B)")
+                            null
+                        } else {
+                            runCatching { file.readBytes() }.getOrNull()
+                        }
                         runCatching { file.delete() }
                         if (bytes != null && bytes.isNotEmpty()) {
                             sendClip(ClipFormat.IMAGE, "image/webp", bytes)
@@ -194,6 +199,8 @@ class ClipSyncService : Service() {
             nm.notify(NOTIF_ID, buildNotification(app.wsManager.connectionState.value))
 
             if (meta.format != ClipFormat.LAN_INFO) {
+                val nowMs = System.currentTimeMillis()
+                if (meta.tsMs > nowMs + 300_000L || nowMs - meta.tsMs > 86_400_000L) return
                 if (app.prefs.hasAppliedMsgId(meta.msgId)) return
                 if (app.prefs.isStaleDeviceSeq(meta.deviceId, meta.epoch, meta.seq)) return
             }

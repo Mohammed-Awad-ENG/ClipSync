@@ -28,10 +28,8 @@ pub enum OuterControl {
         room_pk: String,
         device_id: String,
         sig: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        device_pk: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        device_sig: Option<String>,
+        device_pk: String,
+        device_sig: String,
     },
     AuthOk {
         peer_count: usize,

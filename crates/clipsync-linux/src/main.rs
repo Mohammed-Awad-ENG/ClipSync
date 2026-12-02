@@ -62,6 +62,8 @@ enum Commands {
     Pair {
         #[arg(long)]
         remote: bool,
+        #[arg(long)]
+        show_uri: bool,
     },
     /// Import a clipsync://pair?... URI to join an existing sync group
     ImportUri { uri: String },
@@ -127,7 +129,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Commands::Pair { remote } => {
+        Commands::Pair { remote, show_uri } => {
             let cfg = LinuxConfig::load_or_create(&paths)?;
             let mk = load_or_create_master_key(&paths)?;
             let lan_tls = load_or_create_lan_tls(&paths, &cfg.device_name)?;
@@ -146,7 +148,10 @@ fn main() -> Result<()> {
                 .dark_color(unicode::Dense1x2::Light)
                 .light_color(unicode::Dense1x2::Dark)
                 .build();
-            println!("Scan this QR code in ClipSync Android:\n{rendered}\nURI: {uri}\n");
+            println!("Scan this QR code in ClipSync Android:\n{rendered}\n");
+            if show_uri {
+                println!("URI: {uri}\n");
+            }
 
             if remote {
                 let rt = tokio::runtime::Runtime::new()?;

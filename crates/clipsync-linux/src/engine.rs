@@ -346,7 +346,11 @@ impl SyncEngine {
     }
 
     async fn start_sync_tasks(self: &Arc<Self>) -> Result<ActiveSyncTasks> {
-        let cfg = self.config.lock().await.clone();
+        let mut cfg = self.config.lock().await.clone();
+        let device_sk = crate::config::load_or_create_device_key(&self.paths, &mut cfg)?;
+        {
+            self.config.lock().await.device_id = cfg.device_id.clone();
+        }
         let master_key = self.master_key.lock().unwrap().clone();
         let keys = master_key.derive_keys();
         let device_id = cfg.device_id_bytes()?;
@@ -416,7 +420,7 @@ impl SyncEngine {
             cfg.relay_url.clone(),
             master_key.clone(),
             device_id,
-            cfg.device_signing_key(),
+            device_sk,
             incoming_tx.clone(),
             outgoing_tx.subscribe(),
             relay_connected_tx,
@@ -649,6 +653,17 @@ impl SyncEngine {
     async fn handle_incoming_frame(&self, enc_key: &[u8; 32], frame: &ForwardFrame) -> Result<()> {
         let (meta, raw_body) = open_clip(enc_key, frame)?;
 
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        if meta.format != ClipFormat::LanInfo
+            && (meta.ts_ms > now_ms.saturating_add(300_000)
+                || now_ms.saturating_sub(meta.ts_ms) > 86_400_000)
+        {
+            anyhow::bail!("ignoring frame with out-of-window timestamp");
+        }
+
         if self
             .revoked_devices
             .lock()
@@ -827,7 +842,7 @@ async fn run_relay_client(
     relay_url: String,
     master_key: MasterKey,
     device_id: [u8; 16],
-    device_sk: Option<[u8; 32]>,
+    device_sk: [u8; 32],
     incoming_tx: mpsc::Sender<ForwardFrame>,
     mut outgoing_rx: broadcast::Receiver<Vec<u8>>,
     relay_connected_tx: watch::Sender<bool>,
@@ -877,7 +892,7 @@ async fn connect_and_run_relay(
     relay_url: &str,
     master_key: &MasterKey,
     device_id: [u8; 16],
-    device_sk: Option<[u8; 32]>,
+    device_sk: [u8; 32],
     incoming_tx: &mpsc::Sender<ForwardFrame>,
     outgoing_rx: &mut broadcast::Receiver<Vec<u8>>,
     relay_connected_tx: &watch::Sender<bool>,
@@ -902,26 +917,15 @@ async fn connect_and_run_relay(
         .map_err(|_| anyhow::anyhow!("bad nonce"))?;
     let keys = master_key.derive_keys();
     let sig = sign_auth_challenge(&keys.signing_key, &nonce_b, &device_id);
-    let (device_pk, device_sig) = match device_sk {
-        Some(seed) => {
-            let dpk = clipsync_proto::device_pk_from_seed(&seed);
-            if clipsync_proto::derive_device_id(&dpk) == device_id {
-                let dsig =
-                    clipsync_proto::sign_device_auth_from_seed(&seed, &nonce_b, &keys.room_id);
-                (Some(hex::encode(dpk)), Some(hex::encode(dsig)))
-            } else {
-                (None, None)
-            }
-        }
-        None => (None, None),
-    };
+    let dpk = clipsync_proto::device_pk_from_seed(&device_sk);
+    let dsig = clipsync_proto::sign_device_auth_from_seed(&device_sk, &nonce_b, &keys.room_id);
     let resp = OuterControl::AuthResponse {
         room_id: hex::encode(keys.room_id),
         room_pk: hex::encode(keys.room_pk),
         device_id: hex::encode(device_id),
         sig: hex::encode(sig),
-        device_pk,
-        device_sig,
+        device_pk: hex::encode(dpk),
+        device_sig: hex::encode(dsig),
     };
     ws_tx
         .send(Message::Text(serde_json::to_string(&resp)?.into()))

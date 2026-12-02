@@ -112,33 +112,30 @@ async fn handle_ws(
         let _ = send_auth_err(&mut ws_tx, "invalid_sig", "signature verification failed").await;
         return;
     }
-    if let (Some(dpk_hex), Some(dsig_hex)) = (device_pk, device_sig) {
-        let Ok(dpk_vec) = hex::decode(dpk_hex) else {
-            state.metrics.auth_failures.inc();
-            let _ = send_auth_err(&mut ws_tx, "invalid_device_pk", "bad device_pk hex").await;
-            return;
-        };
-        let Ok(dsig_vec) = hex::decode(dsig_hex) else {
-            state.metrics.auth_failures.inc();
-            let _ = send_auth_err(&mut ws_tx, "invalid_device_sig", "bad device_sig hex").await;
-            return;
-        };
-        let (Ok(dpk_b), Ok(dsig_b)) = (
-            <[u8; 32]>::try_from(dpk_vec),
-            <[u8; 64]>::try_from(dsig_vec),
-        ) else {
-            state.metrics.auth_failures.inc();
-            let _ =
-                send_auth_err(&mut ws_tx, "invalid_device_auth", "bad device auth length").await;
-            return;
-        };
-        if derive_device_id(&dpk_b) != device_id_bytes
-            || verify_device_auth(&dpk_b, &nonce, &room_id_bytes, &dsig_b).is_err()
-        {
-            state.metrics.auth_failures.inc();
-            let _ = send_auth_err(&mut ws_tx, "invalid_device_sig", "device key auth failed").await;
-            return;
-        }
+    let Ok(dpk_vec) = hex::decode(&device_pk) else {
+        state.metrics.auth_failures.inc();
+        let _ = send_auth_err(&mut ws_tx, "invalid_device_pk", "bad device_pk hex").await;
+        return;
+    };
+    let Ok(dsig_vec) = hex::decode(&device_sig) else {
+        state.metrics.auth_failures.inc();
+        let _ = send_auth_err(&mut ws_tx, "invalid_device_sig", "bad device_sig hex").await;
+        return;
+    };
+    let (Ok(dpk_b), Ok(dsig_b)) = (
+        <[u8; 32]>::try_from(dpk_vec),
+        <[u8; 64]>::try_from(dsig_vec),
+    ) else {
+        state.metrics.auth_failures.inc();
+        let _ = send_auth_err(&mut ws_tx, "invalid_device_auth", "bad device auth length").await;
+        return;
+    };
+    if derive_device_id(&dpk_b) != device_id_bytes
+        || verify_device_auth(&dpk_b, &nonce, &room_id_bytes, &dsig_b).is_err()
+    {
+        state.metrics.auth_failures.inc();
+        let _ = send_auth_err(&mut ws_tx, "invalid_device_sig", "device key auth failed").await;
+        return;
     }
 
     let conn_id = state

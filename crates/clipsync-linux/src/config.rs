@@ -61,8 +61,6 @@ pub struct LinuxConfig {
     pub recent_msg_ids: Vec<String>,
     #[serde(default)]
     pub last_seq_by_device: HashMap<String, (u64, u64)>,
-    #[serde(default)]
-    pub device_sk_hex: String,
 }
 
 impl Default for LinuxConfig {
@@ -94,7 +92,6 @@ impl Default for LinuxConfig {
             revoked_devices: Vec::new(),
             recent_msg_ids: Vec::new(),
             last_seq_by_device: HashMap::new(),
-            device_sk_hex: hex::encode(sk_seed),
         }
     }
 }
@@ -104,6 +101,7 @@ pub struct AppPaths {
     pub config_dir: PathBuf,
     pub config_file: PathBuf,
     pub key_file: PathBuf,
+    pub device_key_file: PathBuf,
     pub cert_file: PathBuf,
     pub key_pem_file: PathBuf,
     pub socket_file: PathBuf,
@@ -117,11 +115,12 @@ impl AppPaths {
         let runtime_dir = proj
             .runtime_dir()
             .map(Path::to_path_buf)
-            .unwrap_or_else(std::env::temp_dir);
+            .unwrap_or_else(|| config_dir.clone());
 
         Ok(Self {
             config_file: config_dir.join("config.toml"),
             key_file: config_dir.join("master.key"),
+            device_key_file: config_dir.join("device.key"),
             cert_file: config_dir.join("lan_cert.pem"),
             key_pem_file: config_dir.join("lan_key.pem"),
             socket_file: runtime_dir.join("clipsync.sock"),
@@ -134,6 +133,7 @@ impl AppPaths {
             config_dir: dir.to_path_buf(),
             config_file: dir.join("config.toml"),
             key_file: dir.join("master.key"),
+            device_key_file: dir.join("device.key"),
             cert_file: dir.join("lan_cert.pem"),
             key_pem_file: dir.join("lan_key.pem"),
             socket_file: dir.join("clipsync.sock"),
@@ -143,7 +143,7 @@ impl AppPaths {
 
 impl LinuxConfig {
     pub fn load_or_create(paths: &AppPaths) -> Result<Self> {
-        fs::create_dir_all(&paths.config_dir)?;
+        ensure_private_dir(&paths.config_dir)?;
         if paths.config_file.exists() {
             let raw = fs::read_to_string(&paths.config_file)?;
             Ok(toml::from_str(&raw)?)
@@ -155,7 +155,7 @@ impl LinuxConfig {
     }
 
     pub fn save(&self, paths: &AppPaths) -> Result<()> {
-        fs::create_dir_all(&paths.config_dir)?;
+        ensure_private_dir(&paths.config_dir)?;
         let raw = toml::to_string_pretty(self)?;
         fs::write(&paths.config_file, raw)?;
         Ok(())
@@ -167,11 +167,39 @@ impl LinuxConfig {
             .try_into()
             .map_err(|_| anyhow::anyhow!("device_id must be 16 bytes hex"))
     }
+}
 
-    pub fn device_signing_key(&self) -> Option<[u8; 32]> {
-        let bytes = hex::decode(&self.device_sk_hex).ok()?;
-        bytes.try_into().ok()
+pub fn load_or_create_device_key(paths: &AppPaths, cfg: &mut LinuxConfig) -> Result<[u8; 32]> {
+    ensure_private_dir(&paths.config_dir)?;
+    if paths.device_key_file.exists() {
+        let raw = fs::read_to_string(&paths.device_key_file)?;
+        let bytes = hex::decode(raw.trim())?;
+        let seed: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("device.key must be 32 bytes hex"))?;
+        let expected_id = hex::encode(derive_device_id(&device_pk_from_seed(&seed)));
+        if cfg.device_id != expected_id {
+            cfg.device_id = expected_id;
+            cfg.save(paths)?;
+        }
+        return Ok(seed);
     }
+    let mut seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut seed);
+    write_secret_file(&paths.device_key_file, hex::encode(seed).as_bytes())?;
+    cfg.device_id = hex::encode(derive_device_id(&device_pk_from_seed(&seed)));
+    cfg.save(paths)?;
+    Ok(seed)
+}
+
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 pub fn apply_autostart(enabled: bool) -> Result<()> {

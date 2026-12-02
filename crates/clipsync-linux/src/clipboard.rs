@@ -47,6 +47,20 @@ impl ClipboardBackend for WaylandClipboardBackend {
     }
 
     fn read_current(&self) -> Result<Option<ClipboardItem>> {
+        // Respect Wayland password-manager hint so copied secrets are never synced.
+        if let Ok((mut hint_pipe, _)) = get_contents(
+            ClipboardType::Regular,
+            Seat::Unspecified,
+            PasteMime::Specific("x-kde-passwordManagerHint"),
+        ) {
+            let mut hint = Vec::new();
+            if hint_pipe.read_to_end(&mut hint).is_ok()
+                && String::from_utf8_lossy(&hint).trim() == "secret"
+            {
+                return Ok(None);
+            }
+        }
+
         match get_contents(
             ClipboardType::Regular,
             Seat::Unspecified,

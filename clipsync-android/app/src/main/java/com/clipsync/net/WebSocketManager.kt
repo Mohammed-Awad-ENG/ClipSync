@@ -252,7 +252,9 @@ class WebSocketManager(private val scope: CoroutineScope) {
     }
 
     fun sendFrame(frame: ForwardFrame): Boolean {
-        val bytes = frame.encode().toByteString()
+        val bytes = runCatching { frame.encode().toByteString() }
+            .onFailure { Timber.w(it, "Failed to encode frame") }
+            .getOrNull() ?: return false
         val lan = if (lanReady) lanWs else null
         if (lan != null && lan.send(bytes)) {
             return true

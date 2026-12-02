@@ -226,18 +226,16 @@ async fn handle_lan_client(
         anyhow::bail!("unauthorized room");
     }
     verify_auth_challenge(&room_pk_b, &nonce, &dev_id_b, &sig_b)?;
-    if let (Some(dpk_hex), Some(dsig_hex)) = (device_pk, device_sig) {
-        let dpk_b: [u8; 32] = hex::decode(dpk_hex)?
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("bad device_pk"))?;
-        let dsig_b: [u8; 64] = hex::decode(dsig_hex)?
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("bad device_sig"))?;
-        if derive_device_id(&dpk_b) != dev_id_b {
-            anyhow::bail!("device_id does not match device_pk");
-        }
-        verify_device_auth(&dpk_b, &nonce, &room_id_b, &dsig_b)?;
+    let dpk_b: [u8; 32] = hex::decode(device_pk)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("bad device_pk"))?;
+    let dsig_b: [u8; 64] = hex::decode(device_sig)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("bad device_sig"))?;
+    if derive_device_id(&dpk_b) != dev_id_b {
+        anyhow::bail!("device_id does not match device_pk");
     }
+    verify_device_auth(&dpk_b, &nonce, &room_id_b, &dsig_b)?;
     if revoked_devices.lock().unwrap().contains(&dev_id_hex) {
         anyhow::bail!("device is revoked");
     }
