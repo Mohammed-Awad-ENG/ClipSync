@@ -5,8 +5,9 @@ pub mod pairing_uri;
 pub mod wire;
 
 pub use crypto::{
-    compute_sas, decrypt_aead, derive_pairing_key, encrypt_aead, random_nonce, sha256_hex,
-    sign_auth_challenge, verify_auth_challenge, DerivedKeys, MasterKey,
+    compute_sas, decrypt_aead, derive_device_id, derive_pairing_key, device_pk_from_seed,
+    encrypt_aead, random_nonce, sha256_hex, sign_auth_challenge, sign_device_auth,
+    sign_device_auth_from_seed, verify_auth_challenge, verify_device_auth, DerivedKeys, MasterKey,
 };
 pub use dedup::ClipDeduplicator;
 pub use error::ProtoError;

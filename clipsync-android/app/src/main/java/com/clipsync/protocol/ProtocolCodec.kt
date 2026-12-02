@@ -63,6 +63,8 @@ data class OuterControlEnvelope(
     @SerialName("room_pk") val roomPk: String? = null,
     @SerialName("device_id") val deviceId: String? = null,
     val sig: String? = null,
+    @SerialName("device_pk") val devicePk: String? = null,
+    @SerialName("device_sig") val deviceSig: String? = null,
     @SerialName("peer_count") val peerCount: Int? = null,
     val code: String? = null,
     val message: String? = null,
@@ -74,6 +76,7 @@ data class PairControlEnvelope(
     val op: String,
     val code: String? = null,
     val pk: String? = null,
+    @SerialName("pk_commit") val pkCommit: String? = null,
     @SerialName("device_name") val deviceName: String? = null,
     @SerialName("expires_in_secs") val expiresInSecs: Long? = null,
     val nonce: String? = null,
@@ -265,15 +268,23 @@ data class ParsedPairingUri(
 
 class ClipDeduplicator {
     private var lastSentHash: String? = null
-    private var lastAppliedHash: String? = null
+    private val recentApplied = ArrayDeque<Pair<String, Long>>()
     private val seenOrder = ArrayDeque<String>()
     private val seenSet = HashSet<String>()
     private val lastSeqBySender = HashMap<String, Pair<Long, Long>>()
 
+    private fun isRecentlyApplied(sha256: String): Boolean {
+        val now = System.currentTimeMillis()
+        while (recentApplied.isNotEmpty() && now - recentApplied.first().second > 5_000L) {
+            recentApplied.removeFirst()
+        }
+        return recentApplied.any { it.first == sha256 }
+    }
+
     @Synchronized
     fun shouldSend(sha256: String): Boolean {
         if (lastSentHash == sha256) return false
-        if (lastAppliedHash == sha256) return false
+        if (isRecentlyApplied(sha256)) return false
         return true
     }
 
@@ -285,7 +296,7 @@ class ClipDeduplicator {
     @Synchronized
     fun shouldApply(msgId: String, senderId: String, epoch: Long, seq: Long, sha256: String): Boolean {
         if (seenSet.contains(msgId)) return false
-        if (lastAppliedHash == sha256) return false
+        if (isRecentlyApplied(sha256)) return false
         val prev = lastSeqBySender[senderId]
         if (prev != null) {
             if (epoch < prev.first || (epoch == prev.first && seq <= prev.second)) return false
@@ -302,6 +313,7 @@ class ClipDeduplicator {
             }
         }
         lastSeqBySender[senderId] = epoch to seq
-        lastAppliedHash = sha256
+        while (recentApplied.size >= 16) recentApplied.removeFirst()
+        recentApplied.addLast(sha256 to System.currentTimeMillis())
     }
 }

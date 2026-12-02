@@ -16,6 +16,8 @@ const INFO_LAN_TOKEN: &[u8] = b"clipsync/v1/lan-token";
 const INFO_SAS: &[u8] = b"clipsync/v1/sas";
 const INFO_PAIR_KEY: &[u8] = b"clipsync/v1/pair-key";
 const AUTH_DOMAIN: &[u8] = b"clipsync/v1/auth";
+const DEVICE_ID_DOMAIN: &[u8] = b"clipsync/v1/device-id";
+const DEVICE_AUTH_DOMAIN: &[u8] = b"clipsync/v1/device-auth";
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct MasterKey(pub [u8; 32]);
@@ -113,6 +115,59 @@ pub fn verify_auth_challenge(
     msg.extend_from_slice(nonce);
     msg.extend_from_slice(device_id);
 
+    verifying_key
+        .verify(&msg, &sig)
+        .map_err(|_| ProtoError::InvalidSignature)
+}
+
+pub fn device_pk_from_seed(seed: &[u8; 32]) -> [u8; 32] {
+    SigningKey::from_bytes(seed).verifying_key().to_bytes()
+}
+
+pub fn sign_device_auth_from_seed(
+    seed: &[u8; 32],
+    nonce: &[u8; 32],
+    room_id: &[u8; 32],
+) -> [u8; 64] {
+    let sk = SigningKey::from_bytes(seed);
+    sign_device_auth(&sk, nonce, room_id)
+}
+
+pub fn derive_device_id(device_pk: &[u8; 32]) -> [u8; 16] {
+    let mut h = Sha256::new();
+    h.update(DEVICE_ID_DOMAIN);
+    h.update(device_pk);
+    let digest = h.finalize();
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
+pub fn sign_device_auth(
+    device_signing_key: &SigningKey,
+    nonce: &[u8; 32],
+    room_id: &[u8; 32],
+) -> [u8; 64] {
+    let mut msg = Vec::with_capacity(DEVICE_AUTH_DOMAIN.len() + 32 + 32);
+    msg.extend_from_slice(DEVICE_AUTH_DOMAIN);
+    msg.extend_from_slice(nonce);
+    msg.extend_from_slice(room_id);
+    device_signing_key.sign(&msg).to_bytes()
+}
+
+pub fn verify_device_auth(
+    device_pk: &[u8; 32],
+    nonce: &[u8; 32],
+    room_id: &[u8; 32],
+    sig_bytes: &[u8; 64],
+) -> Result<(), ProtoError> {
+    let verifying_key =
+        VerifyingKey::from_bytes(device_pk).map_err(|_| ProtoError::InvalidSignature)?;
+    let sig = Signature::from_bytes(sig_bytes);
+    let mut msg = Vec::with_capacity(DEVICE_AUTH_DOMAIN.len() + 32 + 32);
+    msg.extend_from_slice(DEVICE_AUTH_DOMAIN);
+    msg.extend_from_slice(nonce);
+    msg.extend_from_slice(room_id);
     verifying_key
         .verify(&msg, &sig)
         .map_err(|_| ProtoError::InvalidSignature)

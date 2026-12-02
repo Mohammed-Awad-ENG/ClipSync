@@ -416,6 +416,7 @@ impl SyncEngine {
             cfg.relay_url.clone(),
             master_key.clone(),
             device_id,
+            cfg.device_signing_key(),
             incoming_tx.clone(),
             outgoing_tx.subscribe(),
             relay_connected_tx,
@@ -821,10 +822,12 @@ impl ActiveSyncTasks {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_relay_client(
     relay_url: String,
     master_key: MasterKey,
     device_id: [u8; 16],
+    device_sk: Option<[u8; 32]>,
     incoming_tx: mpsc::Sender<ForwardFrame>,
     mut outgoing_rx: broadcast::Receiver<Vec<u8>>,
     relay_connected_tx: watch::Sender<bool>,
@@ -841,6 +844,7 @@ async fn run_relay_client(
             &relay_url,
             &master_key,
             device_id,
+            device_sk,
             &incoming_tx,
             &mut outgoing_rx,
             &relay_connected_tx,
@@ -868,10 +872,12 @@ async fn run_relay_client(
     let _ = relay_connected_tx.send(false);
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn connect_and_run_relay(
     relay_url: &str,
     master_key: &MasterKey,
     device_id: [u8; 16],
+    device_sk: Option<[u8; 32]>,
     incoming_tx: &mpsc::Sender<ForwardFrame>,
     outgoing_rx: &mut broadcast::Receiver<Vec<u8>>,
     relay_connected_tx: &watch::Sender<bool>,
@@ -896,11 +902,26 @@ async fn connect_and_run_relay(
         .map_err(|_| anyhow::anyhow!("bad nonce"))?;
     let keys = master_key.derive_keys();
     let sig = sign_auth_challenge(&keys.signing_key, &nonce_b, &device_id);
+    let (device_pk, device_sig) = match device_sk {
+        Some(seed) => {
+            let dpk = clipsync_proto::device_pk_from_seed(&seed);
+            if clipsync_proto::derive_device_id(&dpk) == device_id {
+                let dsig =
+                    clipsync_proto::sign_device_auth_from_seed(&seed, &nonce_b, &keys.room_id);
+                (Some(hex::encode(dpk)), Some(hex::encode(dsig)))
+            } else {
+                (None, None)
+            }
+        }
+        None => (None, None),
+    };
     let resp = OuterControl::AuthResponse {
         room_id: hex::encode(keys.room_id),
         room_pk: hex::encode(keys.room_pk),
         device_id: hex::encode(device_id),
         sig: hex::encode(sig),
+        device_pk,
+        device_sig,
     };
     ws_tx
         .send(Message::Text(serde_json::to_string(&resp)?.into()))

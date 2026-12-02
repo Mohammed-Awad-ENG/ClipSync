@@ -118,14 +118,15 @@ class ClipSyncService : Service() {
         val mk = app.prefs.getMasterKey() ?: return
         val keys = CryptoHelper.deriveKeys(mk)
         val deviceId = app.prefs.getOrCreateDeviceId()
+        val deviceSeed = app.prefs.getOrCreateDeviceKeySeed()
         val roomPrefix = keys.roomId.copyOfRange(0, 6).toHex()
 
         val relayUrl = app.prefs.getRelayUrl()
         if (!relayUrl.contains("relay.clipsync.example")) {
-            app.wsManager.startRelay(relayUrl, keys, deviceId)
+            app.wsManager.startRelay(relayUrl, keys, deviceId, deviceSeed)
         }
         app.prefs.getLanHint()?.takeIf { it.certFpPrefix?.length == 64 }?.let { savedPeer ->
-            app.wsManager.connectLan(savedPeer, keys, deviceId)
+            app.wsManager.connectLan(savedPeer, keys, deviceId, deviceSeed)
         }
         app.discoveryManager.startDiscovery(roomPrefix)
         registerNetworkCallback(roomPrefix)
@@ -162,7 +163,7 @@ class ClipSyncService : Service() {
                     val savedHint = app.prefs.getLanHint()
                     val pinnedFp = savedHint?.certFpPrefix?.takeIf { it.length == 64 }
                     if (peer != null && pinnedFp != null) {
-                        app.wsManager.connectLan(peer.copy(certFpPrefix = pinnedFp), keys, deviceId)
+                        app.wsManager.connectLan(peer.copy(certFpPrefix = pinnedFp), keys, deviceId, deviceSeed)
                     } else {
                         if (peer != null) {
                             app.appendLog("WARN", "LAN skipped — re-pair via QR for cert pin")

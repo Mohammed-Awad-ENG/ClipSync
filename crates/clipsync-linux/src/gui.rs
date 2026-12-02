@@ -1289,8 +1289,9 @@ fn start_remote_pair(
 
         let sec = EphemeralSecret::random_from_rng(rand::thread_rng());
         let pk = PublicKey::from(&sec);
+        let pk_commit = clipsync_proto::sha256_hex(pk.as_bytes());
         let create = serde_json::to_string(&PairControl::CreateSession {
-            pk: hex::encode(pk.as_bytes()),
+            pk_commit,
             device_name,
         })
         .unwrap();
@@ -1319,12 +1320,34 @@ fn start_remote_pair(
             return;
         };
         let Ok(PairControl::PeerJoined {
-            pk: peer_pk_hex,
+            pk_commit: peer_commit,
             device_name: peer_name,
         }) = serde_json::from_str(&joined_txt)
         else {
             pair_flow.lock().unwrap().state =
                 RemotePairUiState::Error("Could not read phone pairing details.".into());
+            return;
+        };
+
+        let reveal = serde_json::to_string(&PairControl::RevealPk {
+            pk: hex::encode(pk.as_bytes()),
+        })
+        .unwrap();
+        if ws.send(Message::Text(reveal.into())).await.is_err() {
+            pair_flow.lock().unwrap().state =
+                RemotePairUiState::Error("Could not reveal pairing key.".into());
+            return;
+        }
+
+        let Some(Ok(Message::Text(reveal_txt))) = ws.next().await else {
+            pair_flow.lock().unwrap().state =
+                RemotePairUiState::Error("Phone disconnected before key reveal.".into());
+            return;
+        };
+        let Ok(PairControl::RevealPk { pk: peer_pk_hex }) = serde_json::from_str(&reveal_txt)
+        else {
+            pair_flow.lock().unwrap().state =
+                RemotePairUiState::Error("Unexpected key reveal response.".into());
             return;
         };
         let Ok(peer_pk_vec) = hex::decode(peer_pk_hex) else {
@@ -1333,6 +1356,11 @@ fn start_remote_pair(
         let Ok(peer_pk_bytes): Result<[u8; 32], _> = peer_pk_vec.try_into() else {
             return;
         };
+        if clipsync_proto::sha256_hex(&peer_pk_bytes) != peer_commit {
+            pair_flow.lock().unwrap().state =
+                RemotePairUiState::Error("Pairing commitment mismatch — aborted.".into());
+            return;
+        }
         let shared = sec
             .diffie_hellman(&PublicKey::from(peer_pk_bytes))
             .to_bytes();

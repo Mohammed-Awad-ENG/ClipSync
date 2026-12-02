@@ -103,7 +103,10 @@ async fn handle_pair(
     });
 
     match ctrl {
-        PairControl::CreateSession { pk, device_name } => {
+        PairControl::CreateSession {
+            pk_commit,
+            device_name,
+        } => {
             let mut code = generate_pair_code();
             while state.pair_sessions.contains_key(&code) {
                 code = generate_pair_code();
@@ -111,7 +114,7 @@ async fn handle_pair(
 
             let session = Arc::new(tokio::sync::Mutex::new(PairSession {
                 initiator_tx: out_tx.clone(),
-                initiator_pk: pk,
+                initiator_pk_commit: pk_commit,
                 initiator_device_name: device_name,
                 joiner_tx: None,
                 created_at: Instant::now(),
@@ -151,7 +154,7 @@ async fn handle_pair(
         }
         PairControl::JoinSession {
             code,
-            pk,
+            pk_commit,
             device_name,
         } => {
             let normalized = code.trim().to_uppercase().replace('-', "");
@@ -170,7 +173,7 @@ async fn handle_pair(
             let session = Arc::clone(session_entry.value());
             drop(session_entry);
 
-            let (initiator_tx, init_pk, init_name) = {
+            let (initiator_tx, init_pk_commit, init_name) = {
                 let mut guard = session.lock().await;
                 if guard.created_at.elapsed() > PAIR_TTL {
                     let err = serde_json::to_string(&PairControl::PairError {
@@ -197,19 +200,22 @@ async fn handle_pair(
                 guard.joiner_tx = Some(out_tx.clone());
                 (
                     guard.initiator_tx.clone(),
-                    guard.initiator_pk.clone(),
+                    guard.initiator_pk_commit.clone(),
                     guard.initiator_device_name.clone(),
                 )
             };
 
-            let joined_for_init =
-                serde_json::to_string(&PairControl::PeerJoined { pk, device_name }).unwrap();
+            let joined_for_init = serde_json::to_string(&PairControl::PeerJoined {
+                pk_commit,
+                device_name,
+            })
+            .unwrap();
             let _ = initiator_tx
                 .send(Message::Text(joined_for_init.into()))
                 .await;
 
             let joined_for_joiner = serde_json::to_string(&PairControl::PeerJoined {
-                pk: init_pk,
+                pk_commit: init_pk_commit,
                 device_name: init_name,
             })
             .unwrap();

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     net::IpAddr,
     sync::{atomic::AtomicU64, Arc},
     time::{Duration, Instant},
@@ -16,6 +16,7 @@ pub struct BufferedFrame {
     pub sender_id: [u8; 16],
     pub data: Bytes,
     pub stored_at: Instant,
+    pub seen_by: HashSet<[u8; 16]>,
 }
 
 #[derive(Default)]
@@ -43,6 +44,7 @@ impl RoomInner {
         &mut self,
         sender_id: [u8; 16],
         data: Bytes,
+        seen_by: HashSet<[u8; 16]>,
         max_msgs: usize,
         max_bytes: usize,
         ttl: Duration,
@@ -63,13 +65,14 @@ impl RoomInner {
             sender_id,
             data,
             stored_at: Instant::now(),
+            seen_by,
         });
     }
 }
 
 pub struct PairSession {
     pub initiator_tx: mpsc::Sender<Message>,
-    pub initiator_pk: String,
+    pub initiator_pk_commit: String,
     pub initiator_device_name: String,
     pub joiner_tx: Option<mpsc::Sender<Message>>,
     pub created_at: Instant,

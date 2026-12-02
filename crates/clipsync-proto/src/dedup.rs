@@ -1,11 +1,16 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::{Duration, Instant},
+};
 
 const MAX_SEEN_IDS: usize = 256;
+const MAX_RECENT_APPLIED: usize = 16;
+const APPLIED_ECHO_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
 pub struct ClipDeduplicator {
     last_sent_hash: Option<String>,
-    last_applied_hash: Option<String>,
+    recent_applied: VecDeque<(String, Instant)>,
     seen_order: VecDeque<String>,
     seen_set: HashSet<String>,
     last_seq_by_sender: HashMap<String, (u64, u64)>,
@@ -16,11 +21,29 @@ impl ClipDeduplicator {
         Self::default()
     }
 
+    fn prune_recent_applied(&mut self) {
+        let now = Instant::now();
+        while let Some((_, ts)) = self.recent_applied.front() {
+            if now.duration_since(*ts) > APPLIED_ECHO_TTL {
+                self.recent_applied.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn is_recently_applied(&self, sha256: &str) -> bool {
+        let now = Instant::now();
+        self.recent_applied
+            .iter()
+            .any(|(h, ts)| h == sha256 && now.duration_since(*ts) <= APPLIED_ECHO_TTL)
+    }
+
     pub fn should_send(&self, sha256: &str) -> bool {
         if self.last_sent_hash.as_deref() == Some(sha256) {
             return false;
         }
-        if self.last_applied_hash.as_deref() == Some(sha256) {
+        if self.is_recently_applied(sha256) {
             return false;
         }
         true
@@ -41,7 +64,7 @@ impl ClipDeduplicator {
         if self.seen_set.contains(msg_id) {
             return false;
         }
-        if self.last_applied_hash.as_deref() == Some(sha256) {
+        if self.is_recently_applied(sha256) {
             return false;
         }
         if let Some(&(prev_epoch, prev_seq)) = self.last_seq_by_sender.get(sender_id) {
@@ -60,6 +83,7 @@ impl ClipDeduplicator {
         seq: u64,
         sha256: String,
     ) {
+        self.prune_recent_applied();
         if self.seen_set.insert(msg_id.clone()) {
             self.seen_order.push_back(msg_id);
             if self.seen_order.len() > MAX_SEEN_IDS {
@@ -69,6 +93,9 @@ impl ClipDeduplicator {
             }
         }
         self.last_seq_by_sender.insert(sender_id, (epoch, seq));
-        self.last_applied_hash = Some(sha256);
+        if self.recent_applied.len() >= MAX_RECENT_APPLIED {
+            self.recent_applied.pop_front();
+        }
+        self.recent_applied.push_back((sha256, Instant::now()));
     }
 }

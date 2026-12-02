@@ -38,14 +38,30 @@ class ClipSyncPrefs(context: Context) {
     private val _themeModeFlow = MutableStateFlow(getThemeMode())
     val themeModeFlow: StateFlow<ThemeMode> = _themeModeFlow.asStateFlow()
 
-    fun getOrCreateDeviceId(): ByteArray {
-        val existing = prefs.getString(KEY_DEVICE_ID, null)
-        if (existing != null && existing.length == 32) {
+    fun getOrCreateDeviceKeySeed(): ByteArray {
+        val existing = prefs.getString(KEY_DEVICE_KEY_SEED, null)
+        if (existing != null && existing.length == 64) {
             return existing.hexToBytes()
         }
-        val id = CryptoHelper.randomBytes(16)
-        prefs.edit().putString(KEY_DEVICE_ID, id.toHex()).apply()
-        return id
+        val seed = CryptoHelper.randomBytes(32)
+        val pk = CryptoHelper.devicePublicKey(seed)
+        val derivedId = CryptoHelper.deriveDeviceId(pk)
+        prefs.edit()
+            .putString(KEY_DEVICE_KEY_SEED, seed.toHex())
+            .putString(KEY_DEVICE_ID, derivedId.toHex())
+            .apply()
+        return seed
+    }
+
+    fun getOrCreateDeviceId(): ByteArray {
+        val seed = getOrCreateDeviceKeySeed()
+        val pk = CryptoHelper.devicePublicKey(seed)
+        val derived = CryptoHelper.deriveDeviceId(pk)
+        val existing = prefs.getString(KEY_DEVICE_ID, null)
+        if (existing != derived.toHex()) {
+            prefs.edit().putString(KEY_DEVICE_ID, derived.toHex()).apply()
+        }
+        return derived
     }
 
     fun getDeviceName(): String =
@@ -194,6 +210,7 @@ class ClipSyncPrefs(context: Context) {
     companion object {
         private const val KEY_MASTER_KEY = "master_key_hex"
         private const val KEY_DEVICE_ID = "device_id_hex"
+        private const val KEY_DEVICE_KEY_SEED = "device_key_seed_hex"
         private const val KEY_DEVICE_NAME = "device_name"
         private const val KEY_RELAY_URL = "relay_url"
         private const val KEY_SYNC_ENABLED = "sync_enabled"

@@ -31,6 +31,8 @@ object CryptoHelper {
     private val INFO_SAS = "clipsync/v1/sas".toByteArray(Charsets.UTF_8)
     private val INFO_PAIR_KEY = "clipsync/v1/pair-key".toByteArray(Charsets.UTF_8)
     private val AUTH_DOMAIN = "clipsync/v1/auth".toByteArray(Charsets.UTF_8)
+    private val DEVICE_ID_DOMAIN = "clipsync/v1/device-id".toByteArray(Charsets.UTF_8)
+    private val DEVICE_AUTH_DOMAIN = "clipsync/v1/device-auth".toByteArray(Charsets.UTF_8)
 
     private val secureRandom = SecureRandom()
 
@@ -66,6 +68,28 @@ object CryptoHelper {
         signer.update(AUTH_DOMAIN, 0, AUTH_DOMAIN.size)
         signer.update(nonce, 0, nonce.size)
         signer.update(deviceId, 0, deviceId.size)
+        return signer.generateSignature()
+    }
+
+    fun devicePublicKey(deviceSeed: ByteArray): ByteArray {
+        val priv = Ed25519PrivateKeyParameters(deviceSeed, 0)
+        return priv.generatePublicKey().encoded
+    }
+
+    fun deriveDeviceId(devicePk: ByteArray): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(DEVICE_ID_DOMAIN)
+        md.update(devicePk)
+        return md.digest().copyOfRange(0, 16)
+    }
+
+    fun signDeviceAuth(deviceSeed: ByteArray, nonce: ByteArray, roomId: ByteArray): ByteArray {
+        val priv = Ed25519PrivateKeyParameters(deviceSeed, 0)
+        val signer = Ed25519Signer()
+        signer.init(true, priv)
+        signer.update(DEVICE_AUTH_DOMAIN, 0, DEVICE_AUTH_DOMAIN.size)
+        signer.update(nonce, 0, nonce.size)
+        signer.update(roomId, 0, roomId.size)
         return signer.generateSignature()
     }
 

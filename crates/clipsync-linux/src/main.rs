@@ -338,10 +338,11 @@ async fn run_remote_pair(cfg: &LinuxConfig, mk: &clipsync_proto::MasterKey) -> R
     let (mut ws, _) = connect_async(&pair_url).await?;
     let sec = EphemeralSecret::random_from_rng(rand::thread_rng());
     let pk = PublicKey::from(&sec);
+    let pk_commit = clipsync_proto::sha256_hex(pk.as_bytes());
 
     ws.send(Message::Text(
         serde_json::to_string(&PairControl::CreateSession {
-            pk: hex::encode(pk.as_bytes()),
+            pk_commit,
             device_name: cfg.device_name.clone(),
         })?
         .into(),
@@ -368,15 +369,35 @@ async fn run_remote_pair(cfg: &LinuxConfig, mk: &clipsync_proto::MasterKey) -> R
         .ok_or_else(|| anyhow::anyhow!("closed"))??
         .into_text()?;
     let PairControl::PeerJoined {
-        pk: peer_pk_hex,
+        pk_commit: peer_commit,
         device_name,
     } = serde_json::from_str(&joined_txt)?
     else {
         anyhow::bail!("unexpected response: {joined_txt}");
     };
+
+    ws.send(Message::Text(
+        serde_json::to_string(&PairControl::RevealPk {
+            pk: hex::encode(pk.as_bytes()),
+        })?
+        .into(),
+    ))
+    .await?;
+
+    let reveal_txt = ws
+        .next()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("closed"))??
+        .into_text()?;
+    let PairControl::RevealPk { pk: peer_pk_hex } = serde_json::from_str(&reveal_txt)? else {
+        anyhow::bail!("expected reveal_pk, got: {reveal_txt}");
+    };
     let peer_pk_bytes: [u8; 32] = hex::decode(peer_pk_hex)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("bad peer pk"))?;
+    if clipsync_proto::sha256_hex(&peer_pk_bytes) != peer_commit {
+        anyhow::bail!("peer public key commitment mismatch");
+    }
     let shared = sec
         .diffie_hellman(&PublicKey::from(peer_pk_bytes))
         .to_bytes();

@@ -28,6 +28,10 @@ pub enum OuterControl {
         room_pk: String,
         device_id: String,
         sig: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_pk: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_sig: Option<String>,
     },
     AuthOk {
         peer_count: usize,
@@ -48,7 +52,7 @@ pub enum OuterControl {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PairControl {
     CreateSession {
-        pk: String,
+        pk_commit: String,
         device_name: String,
     },
     SessionCreated {
@@ -57,12 +61,15 @@ pub enum PairControl {
     },
     JoinSession {
         code: String,
-        pk: String,
+        pk_commit: String,
         device_name: String,
     },
     PeerJoined {
-        pk: String,
+        pk_commit: String,
         device_name: String,
+    },
+    RevealPk {
+        pk: String,
     },
     KeyTransfer {
         nonce: String,

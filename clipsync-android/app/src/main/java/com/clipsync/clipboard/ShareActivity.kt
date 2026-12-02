@@ -1,6 +1,7 @@
 package com.clipsync.clipboard
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -27,16 +28,21 @@ class ShareActivity : Activity() {
             return
         }
 
+        val targetName = app.prefs.getPeerDeviceName() ?: "PC"
         when (intent?.action) {
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 val streamUri = getParcelableUri(intent, Intent.EXTRA_STREAM)
                     ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
                 if (!text.isNullOrEmpty() && streamUri == null) {
-                    sendText(app, text)
-                    finishAndRemoveTask()
+                    confirmAndRun("Send text to $targetName?") {
+                        sendText(app, text)
+                        finishAndRemoveTask()
+                    }
                 } else if (streamUri != null) {
-                    sendImagesAsync(listOf(streamUri))
+                    confirmAndRun("Send image to $targetName?") {
+                        sendImagesAsync(listOf(streamUri))
+                    }
                 } else {
                     finishAndRemoveTask()
                 }
@@ -44,7 +50,9 @@ class ShareActivity : Activity() {
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = getParcelableUriList(intent, Intent.EXTRA_STREAM)
                 if (uris.isNotEmpty()) {
-                    sendImagesAsync(uris)
+                    confirmAndRun("Send ${uris.size} images to $targetName?") {
+                        sendImagesAsync(uris)
+                    }
                 } else {
                     finishAndRemoveTask()
                 }
@@ -52,12 +60,26 @@ class ShareActivity : Activity() {
             Intent.ACTION_PROCESS_TEXT -> {
                 val selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
                 if (!selected.isNullOrEmpty()) {
-                    sendText(app, selected)
+                    confirmAndRun("Send selected text to $targetName?") {
+                        sendText(app, selected)
+                        finishAndRemoveTask()
+                    }
+                } else {
+                    finishAndRemoveTask()
                 }
-                finishAndRemoveTask()
             }
             else -> finishAndRemoveTask()
         }
+    }
+
+    private fun confirmAndRun(title: String, onConfirm: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("ClipSync")
+            .setMessage(title)
+            .setPositiveButton("Send") { _, _ -> onConfirm() }
+            .setNegativeButton("Cancel") { _, _ -> finishAndRemoveTask() }
+            .setOnCancelListener { finishAndRemoveTask() }
+            .show()
     }
 
     private fun sendText(app: ClipSyncApp, text: String) {

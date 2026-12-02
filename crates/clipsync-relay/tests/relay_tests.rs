@@ -52,6 +52,8 @@ async fn connect_and_auth(
         room_pk: hex::encode(keys.room_pk),
         device_id: hex::encode(device_id),
         sig: hex::encode(sig),
+        device_pk: None,
+        device_sig: None,
     };
     ws.send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
         .await
@@ -153,6 +155,8 @@ async fn test_relay_auth_rejects_forged_signature() {
         room_pk: hex::encode(keys.room_pk),
         device_id: hex::encode([0x99; 16]),
         sig: hex::encode([0x00; 64]),
+        device_pk: None,
+        device_sig: None,
     };
     ws.send(Message::Text(
         serde_json::to_string(&forged).unwrap().into(),
@@ -178,11 +182,12 @@ async fn test_relay_pair_rendezvous_ecdh_and_key_transfer() {
     let (mut init_ws, _) = connect_async(format!("ws://{addr}/pair")).await.unwrap();
     let init_sec = EphemeralSecret::random_from_rng(rand::thread_rng());
     let init_pk = PublicKey::from(&init_sec);
+    let init_commit = clipsync_proto::sha256_hex(init_pk.as_bytes());
 
     init_ws
         .send(Message::Text(
             serde_json::to_string(&PairControl::CreateSession {
-                pk: hex::encode(init_pk.as_bytes()),
+                pk_commit: init_commit.clone(),
                 device_name: "linux".into(),
             })
             .unwrap()
@@ -200,12 +205,13 @@ async fn test_relay_pair_rendezvous_ecdh_and_key_transfer() {
     let (mut join_ws, _) = connect_async(format!("ws://{addr}/pair")).await.unwrap();
     let join_sec = EphemeralSecret::random_from_rng(rand::thread_rng());
     let join_pk = PublicKey::from(&join_sec);
+    let join_commit = clipsync_proto::sha256_hex(join_pk.as_bytes());
 
     join_ws
         .send(Message::Text(
             serde_json::to_string(&PairControl::JoinSession {
                 code,
-                pk: hex::encode(join_pk.as_bytes()),
+                pk_commit: join_commit.clone(),
                 device_name: "android".into(),
             })
             .unwrap()
@@ -216,12 +222,55 @@ async fn test_relay_pair_rendezvous_ecdh_and_key_transfer() {
 
     let peer_joined_txt = init_ws.next().await.unwrap().unwrap().into_text().unwrap();
     let PairControl::PeerJoined {
-        pk: join_pk_hex, ..
+        pk_commit: got_join_commit,
+        ..
     } = serde_json::from_str(&peer_joined_txt).unwrap()
     else {
         panic!("expected PeerJoined");
     };
+    assert_eq!(got_join_commit, join_commit);
+
+    let joined_init_txt = join_ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(matches!(
+        serde_json::from_str::<PairControl>(&joined_init_txt).unwrap(),
+        PairControl::PeerJoined { pk_commit, .. } if pk_commit == init_commit
+    ));
+
+    init_ws
+        .send(Message::Text(
+            serde_json::to_string(&PairControl::RevealPk {
+                pk: hex::encode(init_pk.as_bytes()),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    join_ws
+        .send(Message::Text(
+            serde_json::to_string(&PairControl::RevealPk {
+                pk: hex::encode(join_pk.as_bytes()),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let reveal_join_txt = init_ws.next().await.unwrap().unwrap().into_text().unwrap();
+    let PairControl::RevealPk { pk: join_pk_hex } = serde_json::from_str(&reveal_join_txt).unwrap()
+    else {
+        panic!("expected RevealPk");
+    };
     let join_pk_bytes: [u8; 32] = hex::decode(join_pk_hex).unwrap().try_into().unwrap();
+    assert_eq!(clipsync_proto::sha256_hex(&join_pk_bytes), join_commit);
+
+    let reveal_init_txt = join_ws.next().await.unwrap().unwrap().into_text().unwrap();
+    let PairControl::RevealPk { pk: init_pk_hex } = serde_json::from_str(&reveal_init_txt).unwrap()
+    else {
+        panic!("expected RevealPk");
+    };
+    assert_eq!(init_pk_hex, hex::encode(init_pk.as_bytes()));
     let shared_init = init_sec
         .diffie_hellman(&PublicKey::from(join_pk_bytes))
         .to_bytes();
@@ -253,12 +302,6 @@ async fn test_relay_pair_rendezvous_ecdh_and_key_transfer() {
         ))
         .await
         .unwrap();
-
-    let joined_init_txt = join_ws.next().await.unwrap().unwrap().into_text().unwrap();
-    assert!(matches!(
-        serde_json::from_str::<PairControl>(&joined_init_txt).unwrap(),
-        PairControl::PeerJoined { .. }
-    ));
 
     let kt_txt = join_ws.next().await.unwrap().unwrap().into_text().unwrap();
     let PairControl::KeyTransfer { nonce, ciphertext } = serde_json::from_str(&kt_txt).unwrap()

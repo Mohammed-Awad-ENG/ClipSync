@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use clipsync_proto::MasterKey;
+use clipsync_proto::{derive_device_id, device_pk_from_seed, MasterKey};
 use directories::{BaseDirs, ProjectDirs};
 use rand::RngCore;
 use rcgen::generate_simple_self_signed;
@@ -61,12 +61,16 @@ pub struct LinuxConfig {
     pub recent_msg_ids: Vec<String>,
     #[serde(default)]
     pub last_seq_by_device: HashMap<String, (u64, u64)>,
+    #[serde(default)]
+    pub device_sk_hex: String,
 }
 
 impl Default for LinuxConfig {
     fn default() -> Self {
-        let mut id = [0u8; 16];
-        rand::thread_rng().fill_bytes(&mut id);
+        let mut sk_seed = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut sk_seed);
+        let pk = device_pk_from_seed(&sk_seed);
+        let id = derive_device_id(&pk);
         let host = hostname::get()
             .ok()
             .and_then(|s| s.into_string().ok())
@@ -90,6 +94,7 @@ impl Default for LinuxConfig {
             revoked_devices: Vec::new(),
             recent_msg_ids: Vec::new(),
             last_seq_by_device: HashMap::new(),
+            device_sk_hex: hex::encode(sk_seed),
         }
     }
 }
@@ -161,6 +166,11 @@ impl LinuxConfig {
         bytes
             .try_into()
             .map_err(|_| anyhow::anyhow!("device_id must be 16 bytes hex"))
+    }
+
+    pub fn device_signing_key(&self) -> Option<[u8; 32]> {
+        let bytes = hex::decode(&self.device_sk_hex).ok()?;
+        bytes.try_into().ok()
     }
 }
 

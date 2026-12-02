@@ -71,7 +71,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
     @Volatile
     private var activeDeviceId: ByteArray? = null
 
-    fun startRelay(relayUrl: String, keys: DerivedKeys, deviceId: ByteArray) {
+    fun startRelay(relayUrl: String, keys: DerivedKeys, deviceId: ByteArray, deviceSeed: ByteArray? = null) {
         stopRelay()
         if (!isAllowedRelayUrl(relayUrl)) {
             Timber.w("Refusing insecure ws:// relay URL for non-LAN host: %s", relayUrl)
@@ -99,17 +99,22 @@ class WebSocketManager(private val scope: CoroutineScope) {
                             when (env.op) {
                                 "auth_challenge" -> {
                                     val nonceHex = env.nonce ?: return
+                                    val nonceBytes = nonceHex.hexToBytes()
                                     val sig = CryptoHelper.signAuthChallenge(
                                         keys.ed25519Seed,
-                                        nonceHex.hexToBytes(),
+                                        nonceBytes,
                                         deviceId,
                                     )
+                                    val devicePkHex = deviceSeed?.let { CryptoHelper.devicePublicKey(it).toHex() }
+                                    val deviceSigHex = deviceSeed?.let { CryptoHelper.signDeviceAuth(it, nonceBytes, keys.roomId).toHex() }
                                     val resp = OuterControlEnvelope(
                                         op = "auth_response",
                                         roomId = keys.roomId.toHex(),
                                         roomPk = keys.roomPk.toHex(),
                                         deviceId = deviceId.toHex(),
                                         sig = sig.toHex(),
+                                        devicePk = devicePkHex,
+                                        deviceSig = deviceSigHex,
                                     )
                                     webSocket.send(ProtocolJson.encodeToString(OuterControlEnvelope.serializer(), resp))
                                 }
@@ -162,7 +167,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
         }
     }
 
-    fun connectLan(peer: DiscoveredLanPeer, keys: DerivedKeys, deviceId: ByteArray) {
+    fun connectLan(peer: DiscoveredLanPeer, keys: DerivedKeys, deviceId: ByteArray, deviceSeed: ByteArray? = null) {
         stopLan()
         val fpPrefix = peer.certFpPrefix ?: return
         val client = buildPinnedLanClient(fpPrefix)
@@ -187,17 +192,22 @@ class WebSocketManager(private val scope: CoroutineScope) {
                             when (env.op) {
                                 "auth_challenge" -> {
                                     val nonceHex = env.nonce ?: return
+                                    val nonceBytes = nonceHex.hexToBytes()
                                     val sig = CryptoHelper.signAuthChallenge(
                                         keys.ed25519Seed,
-                                        nonceHex.hexToBytes(),
+                                        nonceBytes,
                                         deviceId,
                                     )
+                                    val devicePkHex = deviceSeed?.let { CryptoHelper.devicePublicKey(it).toHex() }
+                                    val deviceSigHex = deviceSeed?.let { CryptoHelper.signDeviceAuth(it, nonceBytes, keys.roomId).toHex() }
                                     val resp = OuterControlEnvelope(
                                         op = "auth_response",
                                         roomId = keys.roomId.toHex(),
                                         roomPk = keys.roomPk.toHex(),
                                         deviceId = deviceId.toHex(),
                                         sig = sig.toHex(),
+                                        devicePk = devicePkHex,
+                                        deviceSig = deviceSigHex,
                                     )
                                     webSocket.send(ProtocolJson.encodeToString(OuterControlEnvelope.serializer(), resp))
                                 }
@@ -327,6 +337,8 @@ class WebSocketManager(private val scope: CoroutineScope) {
             ).also { it.cancel() }
         }
         val (priv, pub) = CryptoHelper.generateX25519KeyPair()
+        val pubCommit = CryptoHelper.sha256Hex(pub)
+        var peerCommit: String? = null
         var pairingKey: ByteArray? = null
 
         return relayClient.newWebSocket(
@@ -336,7 +348,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
                     val join = PairControlEnvelope(
                         op = "join_session",
                         code = code,
-                        pk = pub.toHex(),
+                        pkCommit = pubCommit,
                         deviceName = deviceName,
                     )
                     webSocket.send(ProtocolJson.encodeToString(PairControlEnvelope.serializer(), join))
@@ -349,7 +361,21 @@ class WebSocketManager(private val scope: CoroutineScope) {
 
                     when (env.op) {
                         "peer_joined" -> {
+                            peerCommit = env.pkCommit ?: return
+                            val reveal = PairControlEnvelope(
+                                op = "reveal_pk",
+                                pk = pub.toHex(),
+                            )
+                            webSocket.send(ProtocolJson.encodeToString(PairControlEnvelope.serializer(), reveal))
+                        }
+                        "reveal_pk" -> {
+                            val expectedCommit = peerCommit ?: return
                             val peerPk = env.pk?.hexToBytes() ?: return
+                            if (!CryptoHelper.sha256Hex(peerPk).equals(expectedCommit, ignoreCase = true)) {
+                                onError("Pairing commitment mismatch")
+                                webSocket.close(1008, "commit_mismatch")
+                                return
+                            }
                             val shared = CryptoHelper.x25519SharedSecret(priv, peerPk)
                             pairingKey = CryptoHelper.derivePairingKey(shared, pub, peerPk)
                             val sas = CryptoHelper.computeSas(shared, pub, peerPk)
