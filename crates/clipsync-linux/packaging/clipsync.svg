@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#272c32" />
+      <stop offset="55%" stop-color="#1b1f25" />
+      <stop offset="100%" stop-color="#13161b" />
+    </linearGradient>
+
+    <linearGradient id="logo-grad" gradientUnits="userSpaceOnUse" x1="256" y1="127" x2="256" y2="385">
+      <stop offset="0%" stop-color="#ff8d16" />
+      <stop offset="50%" stop-color="#fa6629" />
+      <stop offset="100%" stop-color="#ef473d" />
+    </linearGradient>
+
+    <mask id="logo-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="black" />
+
+      <!-- Laptop frame: top-left segment (stops before entering the left ring gap) -->
+      <path d="M 305,136 L 116,136 A 20,20 0 0 0 96,156 L 96,195" fill="none" stroke="white" stroke-width="18" stroke-linecap="butt" stroke-linejoin="round" />
+
+      <!-- Laptop frame: bottom-left foot + base -->
+      <path d="M 96,315 L 96,376 L 305,376" fill="none" stroke="white" stroke-width="18" stroke-linecap="butt" stroke-linejoin="round" />
+      <line x1="84" y1="376" x2="105" y2="376" stroke="white" stroke-width="18" stroke-linecap="round" />
+      <line x1="162.66" y1="340" x2="305" y2="340" stroke="white" stroke-width="18" stroke-linecap="butt" />
+
+      <!-- Right outer upper arc (behind phone left edge) -->
+      <path d="M 305,184.66 A 84,84 0 0 1 433.34,256" fill="none" stroke="white" stroke-width="18" stroke-linecap="butt" />
+
+      <!-- Phone bottom-right frame (under outer ring) -->
+      <path d="M 433.34,270 L 433.34,352 A 24,24 0 0 1 409.34,376 L 329,376" fill="none" stroke="white" stroke-width="18" stroke-linecap="butt" />
+
+      <!-- Phone top-right + right outer lower arc (over phone bottom-right) -->
+      <path d="M 433.34,160 L 433.34,256 A 84,84 0 0 1 289.94,315.40" fill="none" stroke="black" stroke-width="38" stroke-linecap="butt" />
+      <path d="M 329,136 L 409.34,136 A 24,24 0 0 1 433.34,160 L 433.34,256 A 84,84 0 0 1 289.94,315.40" fill="none" stroke="white" stroke-width="18" stroke-linecap="butt" />
+
+      <!-- Left outer circle + down-right diagonal (over laptop left edge) -->
+      <path d="M 222.06,196.60 A 84,84 0 1 0 222.06,315.40" fill="none" stroke="black" stroke-width="38" stroke-linecap="butt" />
+      <path d="M 315.40,289.94 L 222.06,196.60 A 84,84 0 1 0 222.06,315.40" fill="none" stroke="white" stroke-width="18" stroke-linecap="butt" />
+
+      <!-- Left inner circle + up-right diagonal combined (seamless join at 196.60,289.94) -->
+      <path d="M 289.94,315.40 L 196.60,222.06 A 48,48 0 1 0 196.60,289.94" fill="none" stroke="white" stroke-width="18" stroke-linecap="butt" />
+
+      <!-- Phone bottom-left corner (over right outer lower arc) -->
+      <path d="M 305,275 L 305,352 A 24,24 0 0 0 329,376" fill="none" stroke="black" stroke-width="38" stroke-linecap="butt" />
+      <path d="M 305,275 L 305,352 A 24,24 0 0 0 329,376 L 340,376" fill="none" stroke="white" stroke-width="18" stroke-linecap="butt" />
+
+      <!-- Up-right diagonal (over left outer arc & inner crossing) -->
+      <line x1="198.0" y1="288.54" x2="305" y2="181.54" stroke="black" stroke-width="38" stroke-linecap="butt" />
+      <path d="M 196.60,289.94 L 305,181.54" fill="none" stroke="white" stroke-width="18" stroke-linecap="round" />
+      <!-- Symmetric up-right arrowhead centered on the diagonal -->
+      <polygon points="266.6,219.9 236.9,225.6 260.9,249.6" fill="white" />
+
+      <!-- Phone top-left corner (over up-right diagonal & right outer upper arc) -->
+      <path d="M 329,136 A 24,24 0 0 0 305,160 L 305,232.46" fill="none" stroke="black" stroke-width="38" stroke-linecap="butt" />
+      <path d="M 340,136 L 329,136 A 24,24 0 0 0 305,160 L 305,232.46" fill="none" stroke="white" stroke-width="18" stroke-linecap="butt" />
+
+      <!-- Right inner bottom-left tail (under up-right-to-down-left diagonal) -->
+      <line x1="315.40" y1="289.94" x2="292" y2="266.54" stroke="black" stroke-width="38" stroke-linecap="butt" />
+      <line x1="315.40" y1="289.94" x2="292" y2="266.54" stroke="white" stroke-width="18" stroke-linecap="butt" />
+
+      <!-- Down-left diagonal + right inner circle (over left outer arc & phone left edge) -->
+      <path d="M 223.5,313.96 L 315.40,222.06 A 48,48 0 1 1 315.40,289.94" fill="none" stroke="black" stroke-width="38" stroke-linecap="butt" />
+      <path d="M 222.06,315.40 L 315.40,222.06 A 48,48 0 1 1 315.40,289.94" fill="none" stroke="white" stroke-width="18" stroke-linecap="round" />
+      <!-- Symmetric down-left arrowhead centered on the diagonal -->
+      <polygon points="245.4,292.1 275.1,286.4 251.1,262.4" fill="white" />
+    </mask>
+  </defs>
+
+  <!-- App Icon Squircle Background -->
+  <path d="M 118,0 L 394,0 C 464,0 512,48 512,118 L 512,394 C 512,464 464,512 394,512 L 118,512 C 48,512 0,464 0,394 L 0,118 C 0,48 48,0 118,0 Z" fill="url(#bg-grad)" />
+
+  <!-- Foreground Logo -->
+  <rect width="512" height="512" fill="url(#logo-grad)" mask="url(#logo-mask)" />
+</svg>

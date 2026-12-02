@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ClipSync
+Comment=Fast encrypted cross-platform clipboard sync
+Exec=clipsync
+Icon=clipsync
+Terminal=false
+Categories=Utility;Network;
+StartupWMClass=io.clipsync.Desktop

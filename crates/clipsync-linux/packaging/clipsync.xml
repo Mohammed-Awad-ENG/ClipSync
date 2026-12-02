@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>ClipSync</short>
+  <description>ClipSync encrypted LAN clipboard synchronization</description>
+  <port protocol="tcp" port="8765"/>
+</service>

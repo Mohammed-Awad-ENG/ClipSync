@@ -1,0 +1,48 @@
+[package]
+name = "clipsync-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "clipsync"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+arboard.workspace = true
+clap.workspace = true
+clipsync-proto = { path = "../clipsync-proto" }
+directories = "6"
+futures-util.workspace = true
+gtk4.workspace = true
+hex.workspace = true
+hostname = "0.4"
+image.workspace = true
+ksni.workspace = true
+mdns-sd.workspace = true
+notify-rust.workspace = true
+qrcode.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+rustls-pemfile = "2"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+toml = "0.8"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+webp.workspace = true
+wl-clipboard-rs.workspace = true
+x25519-dalek.workspace = true
+zbus = "5"
+
+[dev-dependencies]
+axum.workspace = true
+clipsync-relay = { path = "../clipsync-relay" }
+tempfile = "3"

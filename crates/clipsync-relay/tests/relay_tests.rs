@@ -1,0 +1,277 @@
+use std::net::SocketAddr;
+
+use clipsync_proto::{
+    compute_sas, decrypt_aead, derive_pairing_key, encrypt_aead, open_clip, random_nonce,
+    seal_clip, sha256_hex, sign_auth_challenge, ClipFormat, ForwardFrame, InnerMeta, MasterKey,
+    OuterControl, PairControl, PayloadCompression,
+};
+use clipsync_relay::{build_router, config::RelayConfig, state::RelayState};
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpListener;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+use x25519_dalek::{EphemeralSecret, PublicKey};
+
+async fn spawn_relay() -> SocketAddr {
+    let state = RelayState::new(RelayConfig::default());
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    addr
+}
+
+async fn connect_and_auth(
+    addr: SocketAddr,
+    mk: &MasterKey,
+    device_id: [u8; 16],
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    let url = format!("ws://{addr}/ws");
+    let (mut ws, _) = connect_async(url).await.unwrap();
+
+    let challenge_txt = match ws.next().await.unwrap().unwrap() {
+        Message::Text(t) => t,
+        other => panic!("expected text challenge, got {other:?}"),
+    };
+    let OuterControl::AuthChallenge { nonce, .. } = serde_json::from_str(&challenge_txt).unwrap()
+    else {
+        panic!("expected AuthChallenge");
+    };
+    let nonce_bytes: [u8; 32] = hex::decode(nonce).unwrap().try_into().unwrap();
+    let keys = mk.derive_keys();
+    let sig = sign_auth_challenge(&keys.signing_key, &nonce_bytes, &device_id);
+
+    let resp = OuterControl::AuthResponse {
+        room_id: hex::encode(keys.room_id),
+        room_pk: hex::encode(keys.room_pk),
+        device_id: hex::encode(device_id),
+        sig: hex::encode(sig),
+    };
+    ws.send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
+        .await
+        .unwrap();
+
+    let ok_txt = match ws.next().await.unwrap().unwrap() {
+        Message::Text(t) => t,
+        other => panic!("expected AuthOk, got {other:?}"),
+    };
+    assert!(matches!(
+        serde_json::from_str::<OuterControl>(&ok_txt).unwrap(),
+        OuterControl::AuthOk { .. }
+    ));
+    ws
+}
+
+#[tokio::test]
+async fn test_relay_forwarding_and_offline_catchup() {
+    let addr = spawn_relay().await;
+    let mk = MasterKey::generate();
+    let keys = mk.derive_keys();
+
+    let dev_a = [0x01; 16];
+    let dev_b = [0x02; 16];
+
+    let mut ws_a = connect_and_auth(addr, &mk, dev_a).await;
+
+    // Peer A sends while Peer B is offline -> should buffer
+    let body = b"buffered clip from linux";
+    let meta = InnerMeta {
+        msg_id: "msg-1".into(),
+        device_id: hex::encode(dev_a),
+        device_name: "linux".into(),
+        epoch: 1,
+        seq: 1,
+        format: ClipFormat::Text,
+        mime: "text/plain;charset=utf-8".into(),
+        compression: PayloadCompression::None,
+        sha256: sha256_hex(body),
+        ts_ms: 1_700_000_000_000,
+    };
+    let frame = seal_clip(&keys.clip_enc_key, keys.room_id, dev_a, &meta, body).unwrap();
+    ws_a.send(Message::Binary(frame.encode().unwrap().into()))
+        .await
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // Peer B connects -> receives buffered frame immediately
+    let mut ws_b = connect_and_auth(addr, &mk, dev_b).await;
+    let msg = ws_b.next().await.unwrap().unwrap();
+    let Message::Binary(bin) = msg else {
+        panic!("expected binary catch-up frame");
+    };
+    let decoded = ForwardFrame::decode(&bin).unwrap();
+    let (dec_meta, dec_body) = open_clip(&keys.clip_enc_key, &decoded).unwrap();
+    assert_eq!(dec_meta.msg_id, "msg-1");
+    assert_eq!(dec_body, body);
+
+    // Live forward B -> A
+    let body2 = b"live clip from android";
+    let meta2 = InnerMeta {
+        msg_id: "msg-2".into(),
+        device_id: hex::encode(dev_b),
+        device_name: "android".into(),
+        epoch: 1,
+        seq: 1,
+        format: ClipFormat::Text,
+        mime: "text/plain;charset=utf-8".into(),
+        compression: PayloadCompression::None,
+        sha256: sha256_hex(body2),
+        ts_ms: 1_700_000_000_100,
+    };
+    let frame2 = seal_clip(&keys.clip_enc_key, keys.room_id, dev_b, &meta2, body2).unwrap();
+    ws_b.send(Message::Binary(frame2.encode().unwrap().into()))
+        .await
+        .unwrap();
+
+    let msg2 = ws_a.next().await.unwrap().unwrap();
+    let Message::Binary(bin2) = msg2 else {
+        panic!("expected live binary frame");
+    };
+    let decoded2 = ForwardFrame::decode(&bin2).unwrap();
+    let (_, dec_body2) = open_clip(&keys.clip_enc_key, &decoded2).unwrap();
+    assert_eq!(dec_body2, body2);
+}
+
+#[tokio::test]
+async fn test_relay_auth_rejects_forged_signature() {
+    let addr = spawn_relay().await;
+    let mk = MasterKey::generate();
+    let keys = mk.derive_keys();
+
+    let (mut ws, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+    let _ = ws.next().await.unwrap().unwrap();
+
+    let forged = OuterControl::AuthResponse {
+        room_id: hex::encode(keys.room_id),
+        room_pk: hex::encode(keys.room_pk),
+        device_id: hex::encode([0x99; 16]),
+        sig: hex::encode([0x00; 64]),
+    };
+    ws.send(Message::Text(
+        serde_json::to_string(&forged).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+
+    let reply = ws.next().await.unwrap().unwrap();
+    let Message::Text(txt) = reply else {
+        panic!("expected AuthErr text");
+    };
+    assert!(matches!(
+        serde_json::from_str::<OuterControl>(&txt).unwrap(),
+        OuterControl::AuthErr { .. }
+    ));
+}
+
+#[tokio::test]
+async fn test_relay_pair_rendezvous_ecdh_and_key_transfer() {
+    let addr = spawn_relay().await;
+    let master_key = MasterKey::generate();
+
+    let (mut init_ws, _) = connect_async(format!("ws://{addr}/pair")).await.unwrap();
+    let init_sec = EphemeralSecret::random_from_rng(rand::thread_rng());
+    let init_pk = PublicKey::from(&init_sec);
+
+    init_ws
+        .send(Message::Text(
+            serde_json::to_string(&PairControl::CreateSession {
+                pk: hex::encode(init_pk.as_bytes()),
+                device_name: "linux".into(),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let created_txt = init_ws.next().await.unwrap().unwrap().into_text().unwrap();
+    let PairControl::SessionCreated { code, .. } = serde_json::from_str(&created_txt).unwrap()
+    else {
+        panic!("expected SessionCreated");
+    };
+
+    let (mut join_ws, _) = connect_async(format!("ws://{addr}/pair")).await.unwrap();
+    let join_sec = EphemeralSecret::random_from_rng(rand::thread_rng());
+    let join_pk = PublicKey::from(&join_sec);
+
+    join_ws
+        .send(Message::Text(
+            serde_json::to_string(&PairControl::JoinSession {
+                code,
+                pk: hex::encode(join_pk.as_bytes()),
+                device_name: "android".into(),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let peer_joined_txt = init_ws.next().await.unwrap().unwrap().into_text().unwrap();
+    let PairControl::PeerJoined {
+        pk: join_pk_hex, ..
+    } = serde_json::from_str(&peer_joined_txt).unwrap()
+    else {
+        panic!("expected PeerJoined");
+    };
+    let join_pk_bytes: [u8; 32] = hex::decode(join_pk_hex).unwrap().try_into().unwrap();
+    let shared_init = init_sec
+        .diffie_hellman(&PublicKey::from(join_pk_bytes))
+        .to_bytes();
+    let shared_join = join_sec.diffie_hellman(&init_pk).to_bytes();
+
+    assert_eq!(
+        compute_sas(&shared_init, init_pk.as_bytes(), &join_pk_bytes),
+        compute_sas(&shared_join, &join_pk_bytes, init_pk.as_bytes())
+    );
+
+    let pair_key_init = derive_pairing_key(&shared_init, init_pk.as_bytes(), &join_pk_bytes);
+    let nonce = random_nonce();
+    let ct = encrypt_aead(
+        &pair_key_init,
+        b"clipsync/v1/key-transfer",
+        &nonce,
+        &master_key.0,
+    )
+    .unwrap();
+
+    init_ws
+        .send(Message::Text(
+            serde_json::to_string(&PairControl::KeyTransfer {
+                nonce: hex::encode(nonce),
+                ciphertext: hex::encode(ct),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let joined_init_txt = join_ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(matches!(
+        serde_json::from_str::<PairControl>(&joined_init_txt).unwrap(),
+        PairControl::PeerJoined { .. }
+    ));
+
+    let kt_txt = join_ws.next().await.unwrap().unwrap().into_text().unwrap();
+    let PairControl::KeyTransfer { nonce, ciphertext } = serde_json::from_str(&kt_txt).unwrap()
+    else {
+        panic!("expected KeyTransfer");
+    };
+    let pair_key_join = derive_pairing_key(&shared_join, &join_pk_bytes, init_pk.as_bytes());
+    let dec = decrypt_aead(
+        &pair_key_join,
+        b"clipsync/v1/key-transfer",
+        &hex::decode(nonce).unwrap().try_into().unwrap(),
+        &hex::decode(ciphertext).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dec, master_key.0);
+}

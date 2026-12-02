@@ -1,0 +1,16 @@
+/target/
+**/*.rs.bk
+.DS_Store
+*.iml
+.idea/
+.gradle/
+clipsync-android/.gradle/
+clipsync-android/build/
+clipsync-android/app/build/
+clipsync-android/local.properties
+*.keystore
+*.jks
+.env
+/dist/
+/dist-android/
+/squashfs-root/

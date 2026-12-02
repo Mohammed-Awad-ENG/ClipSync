@@ -1,0 +1,2 @@
+-keep class com.clipsync.protocol.** { *; }
+-keepattributes *Annotation*

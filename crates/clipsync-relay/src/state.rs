@@ -1,0 +1,143 @@
+use std::{
+    collections::{HashMap, VecDeque},
+    net::IpAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use axum::extract::ws::Message;
+use bytes::Bytes;
+use dashmap::DashMap;
+use tokio::sync::{mpsc, Mutex};
+
+use crate::{config::RelayConfig, metrics::RelayMetrics};
+
+pub struct BufferedFrame {
+    pub sender_id: [u8; 16],
+    pub data: Bytes,
+    pub stored_at: Instant,
+}
+
+#[derive(Default)]
+pub struct RoomInner {
+    pub peers: HashMap<[u8; 16], mpsc::Sender<Message>>,
+    pub buffer: VecDeque<BufferedFrame>,
+    pub buffered_bytes: usize,
+}
+
+impl RoomInner {
+    pub fn prune_expired(&mut self, ttl: Duration) {
+        let now = Instant::now();
+        while let Some(front) = self.buffer.front() {
+            if now.duration_since(front.stored_at) > ttl {
+                if let Some(evicted) = self.buffer.pop_front() {
+                    self.buffered_bytes = self.buffered_bytes.saturating_sub(evicted.data.len());
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn push_buffered(
+        &mut self,
+        sender_id: [u8; 16],
+        data: Bytes,
+        max_msgs: usize,
+        max_bytes: usize,
+        ttl: Duration,
+    ) {
+        self.prune_expired(ttl);
+        if data.len() > max_bytes || max_msgs == 0 {
+            return;
+        }
+        while self.buffer.len() >= max_msgs || self.buffered_bytes + data.len() > max_bytes {
+            if let Some(evicted) = self.buffer.pop_front() {
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(evicted.data.len());
+            } else {
+                break;
+            }
+        }
+        self.buffered_bytes += data.len();
+        self.buffer.push_back(BufferedFrame {
+            sender_id,
+            data,
+            stored_at: Instant::now(),
+        });
+    }
+}
+
+pub struct PairSession {
+    pub initiator_tx: mpsc::Sender<Message>,
+    pub initiator_pk: String,
+    pub initiator_device_name: String,
+    pub joiner_tx: Option<mpsc::Sender<Message>>,
+    pub created_at: Instant,
+    pub failed_attempts: u8,
+}
+
+pub struct RelayState {
+    pub config: RelayConfig,
+    pub metrics: RelayMetrics,
+    pub rooms: DashMap<[u8; 32], Arc<Mutex<RoomInner>>>,
+    pub pair_sessions: DashMap<String, Arc<Mutex<PairSession>>>,
+    pub ip_conns: DashMap<IpAddr, usize>,
+}
+
+impl RelayState {
+    pub fn new(config: RelayConfig) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            metrics: RelayMetrics::new(),
+            rooms: DashMap::new(),
+            pair_sessions: DashMap::new(),
+            ip_conns: DashMap::new(),
+        })
+    }
+
+    pub fn try_acquire_ip(self: &Arc<Self>, ip: IpAddr) -> Option<IpConnGuard> {
+        let mut entry = self.ip_conns.entry(ip).or_insert(0);
+        if *entry >= self.config.max_conns_per_ip {
+            return None;
+        }
+        *entry += 1;
+        Some(IpConnGuard {
+            state: Arc::clone(self),
+            ip,
+        })
+    }
+
+    pub fn get_or_create_room(&self, room_id: [u8; 32]) -> Arc<Mutex<RoomInner>> {
+        let room = self
+            .rooms
+            .entry(room_id)
+            .or_insert_with(|| Arc::new(Mutex::new(RoomInner::default())))
+            .clone();
+        self.metrics.active_rooms.set(self.rooms.len() as i64);
+        room
+    }
+
+    pub fn cleanup_room_if_empty(&self, room_id: &[u8; 32], room: &RoomInner) {
+        if room.peers.is_empty() && room.buffer.is_empty() {
+            self.rooms.remove(room_id);
+            self.metrics.active_rooms.set(self.rooms.len() as i64);
+        }
+    }
+}
+
+pub struct IpConnGuard {
+    state: Arc<RelayState>,
+    ip: IpAddr,
+}
+
+impl Drop for IpConnGuard {
+    fn drop(&mut self) {
+        if let Some(mut entry) = self.state.ip_conns.get_mut(&self.ip) {
+            *entry = entry.saturating_sub(1);
+            if *entry == 0 {
+                drop(entry);
+                self.state.ip_conns.remove(&self.ip);
+            }
+        }
+    }
+}

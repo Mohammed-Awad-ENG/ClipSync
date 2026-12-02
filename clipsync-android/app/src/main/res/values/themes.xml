@@ -1,0 +1,4 @@
+<resources>
+    <style name="Theme.ClipSync" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.ClipSync.Translucent" parent="android:Theme.Translucent.NoTitleBar" />
+</resources>
