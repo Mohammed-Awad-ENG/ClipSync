@@ -81,6 +81,7 @@ pub struct RelayState {
     pub metrics: RelayMetrics,
     pub rooms: DashMap<[u8; 32], Arc<Mutex<RoomInner>>>,
     pub pair_sessions: DashMap<String, Arc<Mutex<PairSession>>>,
+    pub pair_failures: DashMap<IpAddr, (u32, Instant)>,
     pub ip_conns: DashMap<IpAddr, usize>,
 }
 
@@ -91,8 +92,28 @@ impl RelayState {
             metrics: RelayMetrics::new(),
             rooms: DashMap::new(),
             pair_sessions: DashMap::new(),
+            pair_failures: DashMap::new(),
             ip_conns: DashMap::new(),
         })
+    }
+
+    pub fn is_pair_rate_limited(&self, ip: IpAddr) -> bool {
+        if let Some(entry) = self.pair_failures.get(&ip) {
+            let (count, since) = *entry.value();
+            if since.elapsed() < Duration::from_secs(300) && count >= 10 {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn record_pair_failure(&self, ip: IpAddr) {
+        let mut entry = self.pair_failures.entry(ip).or_insert((0, Instant::now()));
+        if entry.1.elapsed() >= Duration::from_secs(300) {
+            *entry = (1, Instant::now());
+        } else {
+            entry.0 = entry.0.saturating_add(1);
+        }
     }
 
     pub fn try_acquire_ip(self: &Arc<Self>, ip: IpAddr) -> Option<IpConnGuard> {

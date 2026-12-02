@@ -27,11 +27,19 @@ pub async fn pair_upgrade_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<RelayState>>,
 ) -> impl IntoResponse {
+    if state.is_pair_rate_limited(addr.ip()) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many failed pairing attempts",
+        )
+            .into_response();
+    }
     let Some(guard) = state.try_acquire_ip(addr.ip()) else {
         return (StatusCode::TOO_MANY_REQUESTS, "too many connections").into_response();
     };
+    let peer_ip = addr.ip();
     ws.max_message_size(64 * 1024)
-        .on_upgrade(move |socket| handle_pair(socket, state, guard))
+        .on_upgrade(move |socket| handle_pair(socket, state, guard, peer_ip))
 }
 
 fn generate_pair_code() -> String {
@@ -48,6 +56,7 @@ async fn handle_pair(
     socket: WebSocket,
     state: Arc<RelayState>,
     _ip_guard: crate::state::IpConnGuard,
+    peer_ip: std::net::IpAddr,
 ) {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
@@ -123,13 +132,14 @@ async fn handle_pair(
         } => {
             let normalized = code.trim().to_uppercase().replace('-', "");
             let Some(session_entry) = state.pair_sessions.get(&normalized) else {
+                state.record_pair_failure(peer_ip);
                 let err = serde_json::to_string(&PairControl::PairError {
                     code: "not_found".into(),
                     message: "pairing session not found or expired".into(),
                 })
                 .unwrap();
                 let _ = out_tx.send(Message::Text(err.into())).await;
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::sleep(Duration::from_millis(250)).await;
                 writer.abort();
                 return;
             };
@@ -150,6 +160,7 @@ async fn handle_pair(
                 }
                 if guard.joiner_tx.is_some() || guard.failed_attempts >= 5 {
                     guard.failed_attempts = guard.failed_attempts.saturating_add(1);
+                    state.record_pair_failure(peer_ip);
                     let err = serde_json::to_string(&PairControl::PairError {
                         code: "locked".into(),
                         message: "session already occupied or locked".into(),

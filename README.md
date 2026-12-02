@@ -17,7 +17,7 @@
 
 ## Highlights
 
-- **End-to-End Encrypted**: Zero-knowledge architecture using **X25519** pairing with 6-digit SAS verification, **HKDF-SHA256** key hierarchy, **Ed25519** device authentication, and **AES-256-GCM** payload encryption.
+- **End-to-End Encrypted**: Zero-knowledge architecture using **X25519** pairing with 6-character SAS verification, **HKDF-SHA256** key hierarchy, **Ed25519** device authentication, and **AES-256-GCM** payload encryption.
 - **LAN-First + Relay Fallback**: Discovers your paired device automatically over local Wi-Fi via **mDNS** and connects directly over **TLS-pinned WebSockets** (port `8765`), seamlessly falling back to an encrypted relay when away from home.
 - **Universal Linux Display Support**: Auto-detects **Wayland** (`wl-clipboard-rs` `wlr-data-control` for Hyprland, Sway, KDE Plasma) and **X11 / XWayland / GNOME** (`arboard`) at runtime, paired with a native **GTK4** interface and **SNI system tray**.
 - **Rich Text & Image Sync**: Sends compressed UTF-8 text and WebP-encoded images. Includes Android **Share Sheet** support (single & multiple images + selected text) and an in-app **Send Image to PC** picker.

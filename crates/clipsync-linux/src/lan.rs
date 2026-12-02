@@ -1,4 +1,9 @@
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use clipsync_proto::{verify_auth_challenge, ForwardFrame, OuterControl};
@@ -41,7 +46,7 @@ impl MdnsAdvertiser {
         let host = format!("{device_name}.local.");
         let mut props = HashMap::new();
         props.insert("room".to_string(), room_id_prefix.to_string());
-        props.insert("fp".to_string(), cert_sha256[..16].to_string());
+        props.insert("fp".to_string(), cert_sha256.to_string());
 
         let service_info =
             ServiceInfo::new(SERVICE_TYPE, device_name, &host, "", port, Some(props))?
@@ -78,6 +83,7 @@ pub async fn run_lan_server(
     port: u16,
     acceptor: TlsAcceptor,
     expected_room_id: [u8; 32],
+    revoked_devices: Arc<std::sync::Mutex<HashSet<String>>>,
     incoming_tx: mpsc::Sender<ForwardFrame>,
     mut outgoing_rx: broadcast::Receiver<Vec<u8>>,
     peer_count_tx: tokio::sync::watch::Sender<usize>,
@@ -114,6 +120,7 @@ pub async fn run_lan_server(
                     continue;
                 };
                 let acceptor = acceptor.clone();
+                let revoked_devices = Arc::clone(&revoked_devices);
                 let incoming_tx = incoming_tx.clone();
                 let active_peers = Arc::clone(&active_peers);
                 let peer_count_tx = peer_count_tx.clone();
@@ -125,6 +132,7 @@ pub async fn run_lan_server(
                         peer_addr,
                         acceptor,
                         expected_room_id,
+                        revoked_devices,
                         incoming_tx,
                         active_peers,
                         peer_count_tx,
@@ -148,6 +156,7 @@ async fn handle_lan_client(
     peer_addr: SocketAddr,
     acceptor: TlsAcceptor,
     expected_room_id: [u8; 32],
+    revoked_devices: Arc<std::sync::Mutex<HashSet<String>>>,
     incoming_tx: mpsc::Sender<ForwardFrame>,
     active_peers: Arc<Mutex<HashMap<SocketAddr, mpsc::Sender<Message>>>>,
     peer_count_tx: tokio::sync::watch::Sender<usize>,
@@ -202,6 +211,9 @@ async fn handle_lan_client(
         anyhow::bail!("unauthorized room");
     }
     verify_auth_challenge(&room_pk_b, &nonce, &dev_id_b, &sig_b)?;
+    if revoked_devices.lock().unwrap().contains(&dev_id_hex) {
+        anyhow::bail!("device is revoked");
+    }
 
     let _ = peer_event_tx
         .send(LanPeerEvent::Connected {

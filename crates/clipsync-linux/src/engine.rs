@@ -81,6 +81,7 @@ pub struct SyncEngine {
     cmd_tx: mpsc::Sender<EngineCommand>,
     recent_logs: std::sync::Mutex<VecDeque<String>>,
     devices: std::sync::Mutex<Vec<DeviceStatusEntry>>,
+    revoked_devices: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl SyncEngine {
@@ -117,6 +118,7 @@ impl SyncEngine {
         let initial_devices: Vec<DeviceStatusEntry> = config
             .known_devices
             .iter()
+            .filter(|d| !config.revoked_devices.contains(&d.device_id))
             .map(|d| DeviceStatusEntry {
                 device_id: d.device_id.clone(),
                 device_name: d.device_name.clone(),
@@ -124,6 +126,8 @@ impl SyncEngine {
                 transport: "Saved".into(),
             })
             .collect();
+        let revoked_set: std::collections::HashSet<String> =
+            config.revoked_devices.iter().cloned().collect();
 
         let engine = Arc::new(Self {
             paths,
@@ -138,6 +142,7 @@ impl SyncEngine {
             cmd_tx,
             recent_logs: std::sync::Mutex::new(VecDeque::with_capacity(20)),
             devices: std::sync::Mutex::new(initial_devices),
+            revoked_devices: Arc::new(std::sync::Mutex::new(revoked_set)),
         });
         (engine, cmd_rx, status_rx)
     }
@@ -293,8 +298,15 @@ impl SyncEngine {
                         .lock()
                         .unwrap()
                         .retain(|d| d.device_id != device_id);
+                    self.revoked_devices
+                        .lock()
+                        .unwrap()
+                        .insert(device_id.clone());
                     let mut cfg = self.config.lock().await;
                     cfg.known_devices.retain(|d| d.device_id != device_id);
+                    if !cfg.revoked_devices.contains(&device_id) {
+                        cfg.revoked_devices.push(device_id);
+                    }
                     let _ = cfg.save(&self.paths);
                 }
                 EngineCommand::Shutdown => {
@@ -347,11 +359,13 @@ impl SyncEngine {
         let lan_shutdown = shutdown_rx.clone();
         let lan_incoming = incoming_tx.clone();
         let lan_outgoing = outgoing_tx.subscribe();
+        let lan_revoked = Arc::clone(&self.revoked_devices);
         let lan_task = tokio::spawn(async move {
             if let Err(e) = run_lan_server(
                 cfg.lan_port,
                 acceptor,
                 keys.room_id,
+                lan_revoked,
                 lan_incoming,
                 lan_outgoing,
                 lan_peers_tx,
@@ -439,10 +453,14 @@ impl SyncEngine {
                         }
                     }
                     _ = interval.tick() => {
-                        let _ = engine_watch.poll_and_send(&outgoing_watch, false).await;
+                        if let Err(e) = engine_watch.poll_and_send(&outgoing_watch, false).await {
+                            warn!("clipboard poll/send failed: {}", e);
+                        }
                     }
                     Some(()) = push_trigger_rx.recv() => {
-                        let _ = engine_watch.poll_and_send(&outgoing_watch, true).await;
+                        if let Err(e) = engine_watch.poll_and_send(&outgoing_watch, true).await {
+                            warn!("clipboard push failed: {}", e);
+                        }
                     }
                 }
             }
@@ -478,6 +496,19 @@ impl SyncEngine {
         if matches!(item, ClipboardItem::Text(_)) && !cfg.send_text_enabled {
             return Ok(());
         }
+
+        // Hash raw clipboard bytes BEFORE expensive image decode/WebP re-encode.
+        let raw_clip_hash = match &item {
+            ClipboardItem::Text(txt) => sha256_hex(txt.as_bytes()),
+            ClipboardItem::Png(png) => sha256_hex(png),
+        };
+        {
+            let dedup = self.dedup.lock().await;
+            if !force && !dedup.should_send(&raw_clip_hash) {
+                return Ok(());
+            }
+        }
+
         let keys = self.master_key.derive_keys();
         let device_id = cfg.device_id_bytes()?;
 
@@ -500,8 +531,10 @@ impl SyncEngine {
         {
             let mut dedup = self.dedup.lock().await;
             if !force && !dedup.should_send(&hash) {
+                dedup.record_sent(raw_clip_hash);
                 return Ok(());
             }
+            dedup.record_sent(raw_clip_hash);
             dedup.record_sent(hash.clone());
         }
 
@@ -580,9 +613,21 @@ impl SyncEngine {
     async fn handle_incoming_frame(&self, enc_key: &[u8; 32], frame: &ForwardFrame) -> Result<()> {
         let (meta, raw_body) = open_clip(enc_key, frame)?;
 
+        if self
+            .revoked_devices
+            .lock()
+            .unwrap()
+            .contains(&meta.device_id)
+        {
+            anyhow::bail!("ignoring frame from revoked device {}", meta.device_id);
+        }
+
         self.mark_device_online(&meta.device_id, Some(&meta.device_name), "Connected");
         {
             let mut cfg = self.config.lock().await;
+            if meta.format != ClipFormat::LanInfo && cfg.recent_msg_ids.contains(&meta.msg_id) {
+                return Ok(());
+            }
             let mut changed = false;
             if let Some(existing) = cfg
                 .known_devices
@@ -626,6 +671,7 @@ impl SyncEngine {
             }
         }
 
+        let mut local_png_hash: Option<String> = None;
         let item = match meta.format {
             ClipFormat::Text => {
                 let txt = String::from_utf8(raw_body)?;
@@ -633,6 +679,7 @@ impl SyncEngine {
             }
             ClipFormat::Image => {
                 let png = tokio::task::spawn_blocking(move || webp_to_png(&raw_body)).await??;
+                local_png_hash = Some(sha256_hex(&png));
                 ClipboardItem::Png(png)
             }
             ClipFormat::LanInfo => return Ok(()),
@@ -641,14 +688,28 @@ impl SyncEngine {
         let clipboard = Arc::clone(&self.clipboard);
         tokio::task::spawn_blocking(move || clipboard.write_item(&item)).await??;
 
-        let mut dedup = self.dedup.lock().await;
-        dedup.record_applied(
-            meta.msg_id,
-            meta.device_id,
-            meta.epoch,
-            meta.seq,
-            meta.sha256,
-        );
+        {
+            let mut dedup = self.dedup.lock().await;
+            if let Some(png_hash) = local_png_hash {
+                dedup.record_sent(png_hash);
+            }
+            dedup.record_applied(
+                meta.msg_id.clone(),
+                meta.device_id,
+                meta.epoch,
+                meta.seq,
+                meta.sha256,
+            );
+        }
+        {
+            let mut cfg = self.config.lock().await;
+            cfg.recent_msg_ids.push(meta.msg_id);
+            if cfg.recent_msg_ids.len() > 64 {
+                let overflow = cfg.recent_msg_ids.len() - 64;
+                cfg.recent_msg_ids.drain(0..overflow);
+            }
+            let _ = cfg.save(&self.paths);
+        }
         let kind_label = match meta.format {
             ClipFormat::Text => "text",
             ClipFormat::Image => "image",

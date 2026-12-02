@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import com.clipsync.ClipSyncApp
+import com.clipsync.net.ConnectionState
 import com.clipsync.service.ClipSyncService
 
 /**
@@ -24,6 +25,8 @@ class PushClipboardActivity : Activity() {
         handled = true
 
         val app = application as ClipSyncApp
+        val st = app.wsManager.connectionState.value
+        val connected = st == ConnectionState.CONNECTED_LAN || st == ConnectionState.CONNECTED_RELAY
         val handler = ClipboardHandler(this)
         when (val clip = handler.readCurrentClip(includeImages = true)) {
             is LocalClip.Text -> {
@@ -36,7 +39,8 @@ class PushClipboardActivity : Activity() {
                             putExtra(ClipSyncService.EXTRA_TEXT, clip.text)
                         },
                     )
-                    Toast.makeText(this, "ClipSync: Pushed text", Toast.LENGTH_SHORT).show()
+                    val msg = if (connected) "ClipSync: Pushed text" else "ClipSync: Not connected yet"
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
             }
             is LocalClip.ImageWebp -> {
@@ -46,7 +50,8 @@ class PushClipboardActivity : Activity() {
                         putExtra(ClipSyncService.EXTRA_IMAGE_BYTES, clip.webpBytes)
                     },
                 )
-                Toast.makeText(this, "ClipSync: Pushed image", Toast.LENGTH_SHORT).show()
+                val msg = if (connected) "ClipSync: Pushed image" else "ClipSync: Not connected yet"
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             }
             null -> Toast.makeText(this, "ClipSync: Clipboard empty", Toast.LENGTH_SHORT).show()
         }

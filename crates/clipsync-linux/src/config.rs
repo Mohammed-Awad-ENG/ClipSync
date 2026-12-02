@@ -53,6 +53,10 @@ pub struct LinuxConfig {
     pub paired_device_name: Option<String>,
     #[serde(default)]
     pub known_devices: Vec<SavedDevice>,
+    #[serde(default)]
+    pub revoked_devices: Vec<String>,
+    #[serde(default)]
+    pub recent_msg_ids: Vec<String>,
 }
 
 impl Default for LinuxConfig {
@@ -79,6 +83,8 @@ impl Default for LinuxConfig {
             theme: ThemeMode::System,
             paired_device_name: None,
             known_devices: Vec::new(),
+            revoked_devices: Vec::new(),
+            recent_msg_ids: Vec::new(),
         }
     }
 }

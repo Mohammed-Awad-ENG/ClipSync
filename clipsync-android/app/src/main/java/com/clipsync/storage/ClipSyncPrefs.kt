@@ -158,6 +158,24 @@ class ClipSyncPrefs(context: Context) {
         prefs.edit().putBoolean(KEY_SEND_TEXT, enabled).apply()
     }
 
+    fun hasAppliedMsgId(msgId: String): Boolean {
+        val raw = prefs.getString(KEY_RECENT_MSG_IDS, null) ?: return false
+        return raw.split('\n').contains(msgId)
+    }
+
+    fun recordAppliedMsgId(msgId: String) {
+        val list = prefs.getString(KEY_RECENT_MSG_IDS, null)
+            ?.split('\n')
+            ?.filter { it.isNotBlank() }
+            ?.toMutableList()
+            ?: mutableListOf()
+        if (!list.contains(msgId)) {
+            list.add(msgId)
+            while (list.size > 64) list.removeAt(0)
+            prefs.edit().putString(KEY_RECENT_MSG_IDS, list.joinToString("\n")).apply()
+        }
+    }
+
     companion object {
         private const val KEY_MASTER_KEY = "master_key_hex"
         private const val KEY_DEVICE_ID = "device_id_hex"
@@ -173,5 +191,6 @@ class ClipSyncPrefs(context: Context) {
         private const val KEY_LAN_FP = "lan_fp"
         private const val KEY_PEER_NAME = "peer_name"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_RECENT_MSG_IDS = "recent_msg_ids"
     }
 }

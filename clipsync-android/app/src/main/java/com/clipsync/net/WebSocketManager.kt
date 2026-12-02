@@ -59,6 +59,10 @@ class WebSocketManager(private val scope: CoroutineScope) {
 
     private var relayWs: WebSocket? = null
     private var lanWs: WebSocket? = null
+    @Volatile
+    private var relayReady: Boolean = false
+    @Volatile
+    private var lanReady: Boolean = false
     private var relayLoopJob: Job? = null
     private var lanLoopJob: Job? = null
 
@@ -107,6 +111,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
                                 }
                                 "auth_ok" -> {
                                     authenticated = true
+                                    relayReady = true
                                     backoffMs = 1_000L
                                     if (lanWs == null) {
                                         _connectionState.value = ConnectionState.CONNECTED_RELAY
@@ -138,6 +143,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
                 )
                 relayWs = ws
                 done.await()
+                relayReady = false
                 relayWs = null
 
                 if (!isActive) break
@@ -193,6 +199,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
                                 }
                                 "auth_ok" -> {
                                     authenticated = true
+                                    lanReady = true
                                     backoffMs = 2_000L
                                     _connectionState.value = ConnectionState.CONNECTED_LAN
                                     Timber.i("Connected directly over LAN to %s", peer.name)
@@ -218,6 +225,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
                 )
                 lanWs = ws
                 done.await()
+                lanReady = false
                 lanWs = null
                 if (!isActive) break
                 if (_connectionState.value == ConnectionState.CONNECTED_LAN) {
@@ -231,16 +239,18 @@ class WebSocketManager(private val scope: CoroutineScope) {
 
     fun sendFrame(frame: ForwardFrame): Boolean {
         val bytes = frame.encode().toByteString()
-        val lan = lanWs
+        val lan = if (lanReady) lanWs else null
         if (lan != null && lan.send(bytes)) {
             return true
         }
-        return relayWs?.send(bytes) == true
+        val relay = if (relayReady) relayWs else null
+        return relay?.send(bytes) == true
     }
 
     fun stopLan() {
         lanLoopJob?.cancel()
         lanLoopJob = null
+        lanReady = false
         lanWs?.close(1000, "disabled")
         lanWs = null
     }
@@ -248,6 +258,7 @@ class WebSocketManager(private val scope: CoroutineScope) {
     fun stopRelay() {
         relayLoopJob?.cancel()
         relayLoopJob = null
+        relayReady = false
         relayWs?.close(1000, "disabled")
         relayWs = null
     }
@@ -264,7 +275,12 @@ class WebSocketManager(private val scope: CoroutineScope) {
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                 val leaf = chain?.firstOrNull() ?: throw CertificateException("Empty cert chain")
                 val actualFp = CryptoHelper.sha256Hex(leaf.encoded)
-                if (!actualFp.startsWith(expectedFpPrefix, ignoreCase = true)) {
+                val matches = if (expectedFpPrefix.length == 64) {
+                    actualFp.equals(expectedFpPrefix, ignoreCase = true)
+                } else {
+                    expectedFpPrefix.length >= 16 && actualFp.startsWith(expectedFpPrefix, ignoreCase = true)
+                }
+                if (!matches) {
                     throw CertificateException("LAN cert fingerprint mismatch")
                 }
             }

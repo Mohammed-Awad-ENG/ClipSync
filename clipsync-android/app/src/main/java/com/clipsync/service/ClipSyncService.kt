@@ -147,9 +147,12 @@ class ClipSyncService : Service() {
             }
             launch {
                 app.discoveryManager.discoveredPeer.collect { peer ->
+                    val savedHint = app.prefs.getLanHint()
                     if (peer != null) {
-                        app.wsManager.connectLan(peer, keys, deviceId)
-                    } else if (app.prefs.getLanHint() == null) {
+                        val pinnedFp = savedHint?.certFpPrefix?.takeIf { it.length == 64 }
+                            ?: peer.certFpPrefix
+                        app.wsManager.connectLan(peer.copy(certFpPrefix = pinnedFp), keys, deviceId)
+                    } else if (savedHint == null) {
                         app.wsManager.stopLan()
                     }
                 }
@@ -175,6 +178,9 @@ class ClipSyncService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIF_ID, buildNotification(app.wsManager.connectionState.value))
 
+            if (meta.format != ClipFormat.LAN_INFO && app.prefs.hasAppliedMsgId(meta.msgId)) {
+                return
+            }
             if (!app.deduplicator.shouldApply(meta.msgId, meta.deviceId, meta.epoch, meta.seq, meta.sha256)) {
                 return
             }
@@ -196,6 +202,7 @@ class ClipSyncService : Service() {
                 ClipFormat.LAN_INFO -> return
             }
             app.deduplicator.recordApplied(meta.msgId, meta.deviceId, meta.epoch, meta.seq, meta.sha256)
+            app.prefs.recordAppliedMsgId(meta.msgId)
         }.onFailure {
             Timber.d(it, "Ignored incoming frame")
         }
@@ -229,24 +236,32 @@ class ClipSyncService : Service() {
         val hash = CryptoHelper.sha256Hex(rawBytes)
 
         if (!app.deduplicator.shouldSend(hash)) return
-        app.deduplicator.recordSent(hash)
 
-        val (compression, wireBody) = ProtocolCodec.compressIfNeeded(format, rawBytes)
-        val meta = InnerMeta(
-            msgId = UUID.randomUUID().toString(),
-            deviceId = deviceId.toHex(),
-            deviceName = app.prefs.getDeviceName(),
-            epoch = epoch,
-            seq = seqCounter.getAndIncrement(),
-            format = format,
-            mime = mime,
-            compression = compression,
-            sha256 = hash,
-            tsMs = System.currentTimeMillis(),
-        )
-        val frame = ProtocolCodec.sealClip(keys.clipEncKey, keys.roomId, deviceId, meta, wireBody)
+        val frame = runCatching {
+            val (compression, wireBody) = ProtocolCodec.compressIfNeeded(format, rawBytes)
+            val meta = InnerMeta(
+                msgId = UUID.randomUUID().toString(),
+                deviceId = deviceId.toHex(),
+                deviceName = app.prefs.getDeviceName(),
+                epoch = epoch,
+                seq = seqCounter.getAndIncrement(),
+                format = format,
+                mime = mime,
+                compression = compression,
+                sha256 = hash,
+                tsMs = System.currentTimeMillis(),
+            )
+            ProtocolCodec.sealClip(keys.clipEncKey, keys.roomId, deviceId, meta, wireBody)
+        }.onFailure { err ->
+            Timber.w(err, "Clip could not be packaged (${rawBytes.size} B)")
+            app.appendLog("ERR", err.message ?: "Clip too large (${rawBytes.size} B)")
+        }.getOrNull() ?: return
+
         if (app.wsManager.sendFrame(frame)) {
+            app.deduplicator.recordSent(hash)
             app.appendLog("OUT", "${format.name} (${rawBytes.size} B)")
+        } else {
+            app.appendLog("WAIT", "Not connected — ${format.name} not sent")
         }
     }
 
