@@ -28,16 +28,17 @@ fn client_ip_from_headers(
     tls_mode: crate::config::TlsMode,
 ) -> std::net::IpAddr {
     if tls_mode == crate::config::TlsMode::Proxy {
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next().map(str::trim) {
-                if let Ok(ip) = first.parse::<std::net::IpAddr>() {
-                    return ip;
-                }
-            }
-        }
         if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
             if let Ok(ip) = xri.trim().parse::<std::net::IpAddr>() {
                 return ip;
+            }
+        }
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            // Use the rightmost proxy-appended IP to avoid client-spoofed left entries.
+            for part in xff.split(',').rev().map(str::trim) {
+                if let Ok(ip) = part.parse::<std::net::IpAddr>() {
+                    return ip;
+                }
             }
         }
     }

@@ -14,7 +14,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use sha2::{Digest, Sha256};
 use tokio::{
     net::TcpListener,
-    sync::{broadcast, mpsc, Mutex},
+    sync::{broadcast, mpsc, Mutex, Semaphore},
 };
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -94,6 +94,8 @@ pub async fn run_lan_server(
     let listener = TcpListener::bind(addr).await?;
     info!("LAN WS-TLS server listening on {}", addr);
 
+    const MAX_LAN_CONNS: usize = 16;
+    let conn_sem = Arc::new(Semaphore::new(MAX_LAN_CONNS));
     let active_peers: Arc<Mutex<HashMap<SocketAddr, mpsc::Sender<Message>>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let peers_for_broadcast = Arc::clone(&active_peers);
@@ -119,6 +121,10 @@ pub async fn run_lan_server(
                 let Ok((stream, peer_addr)) = accepted else {
                     continue;
                 };
+                let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
+                    warn!("LAN connection cap reached ({MAX_LAN_CONNS}), dropping {peer_addr}");
+                    continue;
+                };
                 let acceptor = acceptor.clone();
                 let revoked_devices = Arc::clone(&revoked_devices);
                 let incoming_tx = incoming_tx.clone();
@@ -127,6 +133,7 @@ pub async fn run_lan_server(
                 let peer_event_tx = peer_event_tx.clone();
 
                 tokio::spawn(async move {
+                    let _permit = permit;
                     if let Err(e) = handle_lan_client(
                         stream,
                         peer_addr,

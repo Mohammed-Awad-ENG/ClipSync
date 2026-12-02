@@ -171,8 +171,23 @@ class ClipSyncPrefs(context: Context) {
             ?: mutableListOf()
         if (!list.contains(msgId)) {
             list.add(msgId)
-            while (list.size > 64) list.removeAt(0)
+            while (list.size > 256) list.removeAt(0)
             prefs.edit().putString(KEY_RECENT_MSG_IDS, list.joinToString("\n")).apply()
+        }
+    }
+
+    fun isStaleDeviceSeq(deviceId: String, epoch: Long, seq: Long): Boolean {
+        val raw = prefs.getString("${KEY_DEVICE_SEQ_PREFIX}$deviceId", null) ?: return false
+        val parts = raw.split(':')
+        if (parts.size != 2) return false
+        val lastEpoch = parts[0].toLongOrNull() ?: return false
+        val lastSeq = parts[1].toLongOrNull() ?: return false
+        return epoch < lastEpoch || (epoch == lastEpoch && seq <= lastSeq)
+    }
+
+    fun recordDeviceSeq(deviceId: String, epoch: Long, seq: Long) {
+        if (!isStaleDeviceSeq(deviceId, epoch, seq)) {
+            prefs.edit().putString("${KEY_DEVICE_SEQ_PREFIX}$deviceId", "$epoch:$seq").apply()
         }
     }
 
@@ -192,5 +207,6 @@ class ClipSyncPrefs(context: Context) {
         private const val KEY_PEER_NAME = "peer_name"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_RECENT_MSG_IDS = "recent_msg_ids"
+        private const val KEY_DEVICE_SEQ_PREFIX = "device_seq_"
     }
 }

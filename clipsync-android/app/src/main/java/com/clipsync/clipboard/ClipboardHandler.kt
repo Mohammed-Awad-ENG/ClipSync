@@ -28,6 +28,9 @@ class ClipboardHandler(private val context: Context) {
 
     fun readCurrentClip(includeImages: Boolean = true): LocalClip? {
         val clip = clipboard.primaryClip ?: return null
+        val isSensitive = clip.description.extras
+            ?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true
+        if (isSensitive) return null
         if (clip.itemCount == 0) return null
         val item = clip.getItemAt(0)
 

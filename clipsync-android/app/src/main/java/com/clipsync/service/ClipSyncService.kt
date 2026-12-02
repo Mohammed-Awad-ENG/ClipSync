@@ -24,6 +24,7 @@ import com.clipsync.protocol.ClipFormat
 import com.clipsync.protocol.ForwardFrame
 import com.clipsync.protocol.InnerMeta
 import com.clipsync.protocol.ProtocolCodec
+import com.clipsync.protocol.ProtocolConstants
 import com.clipsync.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,7 @@ class ClipSyncService : Service() {
 
     private var collectorsJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val pendingOutgoing = ArrayDeque<Triple<ClipFormat, String, ByteArray>>()
 
     private val app: ClipSyncApp get() = application as ClipSyncApp
 
@@ -131,12 +133,14 @@ class ClipSyncService : Service() {
                                 app.upsertDevice("saved", it, true, "Wi-Fi")
                             }
                             sendHello()
+                            flushPendingOutgoing()
                         }
                         ConnectionState.CONNECTED_RELAY -> {
                             app.prefs.getPeerDeviceName()?.let {
                                 app.upsertDevice("saved", it, true, "Internet")
                             }
                             sendHello()
+                            flushPendingOutgoing()
                         }
                         ConnectionState.RECONNECTING, ConnectionState.DISABLED -> {
                             app.markAllDevicesOffline()
@@ -178,8 +182,9 @@ class ClipSyncService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIF_ID, buildNotification(app.wsManager.connectionState.value))
 
-            if (meta.format != ClipFormat.LAN_INFO && app.prefs.hasAppliedMsgId(meta.msgId)) {
-                return
+            if (meta.format != ClipFormat.LAN_INFO) {
+                if (app.prefs.hasAppliedMsgId(meta.msgId)) return
+                if (app.prefs.isStaleDeviceSeq(meta.deviceId, meta.epoch, meta.seq)) return
             }
             if (!app.deduplicator.shouldApply(meta.msgId, meta.deviceId, meta.epoch, meta.seq, meta.sha256)) {
                 return
@@ -203,6 +208,7 @@ class ClipSyncService : Service() {
             }
             app.deduplicator.recordApplied(meta.msgId, meta.deviceId, meta.epoch, meta.seq, meta.sha256)
             app.prefs.recordAppliedMsgId(meta.msgId)
+            app.prefs.recordDeviceSeq(meta.deviceId, meta.epoch, meta.seq)
         }.onFailure {
             Timber.d(it, "Ignored incoming frame")
         }
@@ -233,7 +239,21 @@ class ClipSyncService : Service() {
         }
     }
 
+    private fun flushPendingOutgoing() {
+        val toSend = synchronized(pendingOutgoing) {
+            if (pendingOutgoing.isEmpty()) return
+            pendingOutgoing.toList().also { pendingOutgoing.clear() }
+        }
+        for ((format, mime, rawBytes) in toSend) {
+            sendClip(format, mime, rawBytes)
+        }
+    }
+
     private fun sendClip(format: ClipFormat, mime: String, rawBytes: ByteArray) {
+        if (rawBytes.size > ProtocolConstants.MAX_DECOMPRESSED_BYTES) {
+            app.appendLog("ERR", "Clip too large (${rawBytes.size} B)")
+            return
+        }
         val mk = app.prefs.getMasterKey() ?: return
         val keys = CryptoHelper.deriveKeys(mk)
         val deviceId = app.prefs.getOrCreateDeviceId()
@@ -265,7 +285,11 @@ class ClipSyncService : Service() {
             app.deduplicator.recordSent(hash)
             app.appendLog("OUT", "${format.name} (${rawBytes.size} B)")
         } else {
-            app.appendLog("WAIT", "Not connected — ${format.name} not sent")
+            synchronized(pendingOutgoing) {
+                while (pendingOutgoing.size >= 5) pendingOutgoing.removeFirst()
+                pendingOutgoing.addLast(Triple(format, mime, rawBytes))
+            }
+            app.appendLog("WAIT", "Queued ${format.name} until connected")
         }
     }
 

@@ -7,6 +7,8 @@ import android.widget.Toast
 import com.clipsync.ClipSyncApp
 import com.clipsync.net.ConnectionState
 import com.clipsync.service.ClipSyncService
+import java.io.File
+import java.util.UUID
 
 /**
  * Transparent single-shot activity that briefly gains window focus so Android 10+
@@ -39,19 +41,19 @@ class PushClipboardActivity : Activity() {
                             putExtra(ClipSyncService.EXTRA_TEXT, clip.text)
                         },
                     )
-                    val msg = if (connected) "ClipSync: Pushed text" else "ClipSync: Not connected yet"
+                    val msg = if (connected) "ClipSync: Pushed text" else "ClipSync: Queued text (connecting...)"
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
             }
             is LocalClip.ImageWebp -> {
-                startService(
-                    Intent(this, ClipSyncService::class.java).apply {
-                        action = ClipSyncService.ACTION_SEND_IMAGE
-                        putExtra(ClipSyncService.EXTRA_IMAGE_BYTES, clip.webpBytes)
-                    },
-                )
-                val msg = if (connected) "ClipSync: Pushed image" else "ClipSync: Not connected yet"
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                val outFile = File(cacheDir, "outgoing_${UUID.randomUUID()}.webp")
+                if (runCatching { outFile.writeBytes(clip.webpBytes) }.isSuccess) {
+                    ClipSyncService.sendImageFile(this, outFile.absolutePath)
+                    val msg = if (connected) "ClipSync: Pushed image" else "ClipSync: Queued image (connecting...)"
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "ClipSync: Unable to buffer image", Toast.LENGTH_SHORT).show()
+                }
             }
             null -> Toast.makeText(this, "ClipSync: Clipboard empty", Toast.LENGTH_SHORT).show()
         }
