@@ -1,2 +1,3 @@
 -keep class com.clipsync.protocol.** { *; }
 -keepattributes *Annotation*
+-dontwarn com.google.errorprone.annotations.**
