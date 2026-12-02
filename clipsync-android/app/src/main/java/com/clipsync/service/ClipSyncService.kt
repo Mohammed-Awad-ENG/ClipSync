@@ -51,6 +51,14 @@ class ClipSyncService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        pruneStaleOutgoingFiles()
+    }
+
+    private fun pruneStaleOutgoingFiles() {
+        val cutoff = System.currentTimeMillis() - 3_600_000L
+        cacheDir.listFiles { f -> f.name.startsWith("outgoing_") && f.name.endsWith(".webp") }
+            ?.filter { it.lastModified() < cutoff }
+            ?.forEach { runCatching { it.delete() } }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -116,7 +124,7 @@ class ClipSyncService : Service() {
         if (!relayUrl.contains("relay.clipsync.example")) {
             app.wsManager.startRelay(relayUrl, keys, deviceId)
         }
-        app.prefs.getLanHint()?.let { savedPeer ->
+        app.prefs.getLanHint()?.takeIf { it.certFpPrefix?.length == 64 }?.let { savedPeer ->
             app.wsManager.connectLan(savedPeer, keys, deviceId)
         }
         app.discoveryManager.startDiscovery(roomPrefix)
@@ -152,11 +160,13 @@ class ClipSyncService : Service() {
             launch {
                 app.discoveryManager.discoveredPeer.collect { peer ->
                     val savedHint = app.prefs.getLanHint()
-                    if (peer != null) {
-                        val pinnedFp = savedHint?.certFpPrefix?.takeIf { it.length == 64 }
-                            ?: peer.certFpPrefix
+                    val pinnedFp = savedHint?.certFpPrefix?.takeIf { it.length == 64 }
+                    if (peer != null && pinnedFp != null) {
                         app.wsManager.connectLan(peer.copy(certFpPrefix = pinnedFp), keys, deviceId)
-                    } else if (savedHint == null) {
+                    } else {
+                        if (peer != null) {
+                            app.appendLog("WARN", "LAN skipped — re-pair via QR for cert pin")
+                        }
                         app.wsManager.stopLan()
                     }
                 }

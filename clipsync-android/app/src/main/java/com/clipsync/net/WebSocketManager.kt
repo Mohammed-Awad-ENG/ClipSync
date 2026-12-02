@@ -73,6 +73,10 @@ class WebSocketManager(private val scope: CoroutineScope) {
 
     fun startRelay(relayUrl: String, keys: DerivedKeys, deviceId: ByteArray) {
         stopRelay()
+        if (!isAllowedRelayUrl(relayUrl)) {
+            Timber.w("Refusing insecure ws:// relay URL for non-LAN host: %s", relayUrl)
+            return
+        }
         activeKeys = keys
         activeDeviceId = deviceId
         _connectionState.value = ConnectionState.CONNECTING
@@ -269,18 +273,26 @@ class WebSocketManager(private val scope: CoroutineScope) {
         _connectionState.value = ConnectionState.DISABLED
     }
 
+    private fun isAllowedRelayUrl(url: String): Boolean {
+        if (url.startsWith("wss://", ignoreCase = true)) return true
+        if (!url.startsWith("ws://", ignoreCase = true)) return false
+        val host = url.removePrefix("ws://").substringBefore('/').substringBefore(':').lowercase()
+        return host == "localhost" ||
+            host == "127.0.0.1" ||
+            host == "10.0.2.2" ||
+            host == "::1" ||
+            host.endsWith(".local") ||
+            host.startsWith("192.168.") ||
+            host.startsWith("10.")
+    }
+
     private fun buildPinnedLanClient(expectedFpPrefix: String): OkHttpClient {
         val trustManager = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                 val leaf = chain?.firstOrNull() ?: throw CertificateException("Empty cert chain")
                 val actualFp = CryptoHelper.sha256Hex(leaf.encoded)
-                val matches = if (expectedFpPrefix.length == 64) {
-                    actualFp.equals(expectedFpPrefix, ignoreCase = true)
-                } else {
-                    expectedFpPrefix.length >= 16 && actualFp.startsWith(expectedFpPrefix, ignoreCase = true)
-                }
-                if (!matches) {
+                if (expectedFpPrefix.length != 64 || !actualFp.equals(expectedFpPrefix, ignoreCase = true)) {
                     throw CertificateException("LAN cert fingerprint mismatch")
                 }
             }
@@ -307,6 +319,13 @@ class WebSocketManager(private val scope: CoroutineScope) {
         onError: (String) -> Unit,
     ): WebSocket {
         val pairUrl = relayWsUrl.trimEnd('/').removeSuffix("/ws") + "/pair"
+        if (!isAllowedRelayUrl(relayWsUrl)) {
+            onError("Insecure ws:// is only allowed for local LAN relays")
+            return relayClient.newWebSocket(
+                Request.Builder().url("wss://127.0.0.1:0/pair").build(),
+                object : WebSocketListener() {},
+            ).also { it.cancel() }
+        }
         val (priv, pub) = CryptoHelper.generateX25519KeyPair()
         var pairingKey: ByteArray? = null
 

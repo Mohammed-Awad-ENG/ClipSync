@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import com.clipsync.ClipSyncApp
+import com.clipsync.net.ConnectionState
 import com.clipsync.service.ClipSyncService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,11 +74,17 @@ class ShareActivity : Activity() {
         } else {
             startService(svcIntent)
         }
-        Toast.makeText(this, "Sent to ClipSync", Toast.LENGTH_SHORT).show()
+        val st = app.wsManager.connectionState.value
+        val connected = st == ConnectionState.CONNECTED_LAN || st == ConnectionState.CONNECTED_RELAY
+        val msg = if (connected) "Sent to ClipSync" else "Queued for ClipSync (connecting...)"
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
     private fun sendImagesAsync(uris: List<Uri>) {
         val handler = ClipboardHandler(this)
+        val app = application as ClipSyncApp
+        val st = app.wsManager.connectionState.value
+        val connected = st == ConnectionState.CONNECTED_LAN || st == ConnectionState.CONNECTED_RELAY
         CoroutineScope(Dispatchers.IO).launch {
             var sentCount = 0
             for (uri in uris) {
@@ -92,8 +99,10 @@ class ShareActivity : Activity() {
             withContext(Dispatchers.Main) {
                 val msg = when {
                     sentCount == 0 -> "ClipSync: Unable to read image"
-                    sentCount == 1 -> "Sent image to ClipSync"
-                    else -> "Sent $sentCount images to ClipSync"
+                    sentCount == 1 && connected -> "Sent image to ClipSync"
+                    sentCount == 1 -> "Queued image for ClipSync (connecting...)"
+                    connected -> "Sent $sentCount images to ClipSync"
+                    else -> "Queued $sentCount images for ClipSync (connecting...)"
                 }
                 Toast.makeText(this@ShareActivity, msg, Toast.LENGTH_SHORT).show()
                 finishAndRemoveTask()

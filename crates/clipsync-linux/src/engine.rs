@@ -71,7 +71,7 @@ pub enum EngineCommand {
 pub struct SyncEngine {
     paths: AppPaths,
     config: Mutex<LinuxConfig>,
-    master_key: MasterKey,
+    master_key: std::sync::Mutex<MasterKey>,
     lan_tls: LanTlsIdentity,
     clipboard: Arc<dyn ClipboardBackend>,
     dedup: Arc<Mutex<ClipDeduplicator>>,
@@ -132,7 +132,7 @@ impl SyncEngine {
         let engine = Arc::new(Self {
             paths,
             config: Mutex::new(config),
-            master_key,
+            master_key: std::sync::Mutex::new(master_key),
             lan_tls,
             clipboard,
             dedup: Arc::new(Mutex::new(ClipDeduplicator::new())),
@@ -294,20 +294,36 @@ impl SyncEngine {
                     let _ = cfg.save(&self.paths);
                 }
                 EngineCommand::RemoveDevice(device_id) => {
-                    self.devices
-                        .lock()
-                        .unwrap()
-                        .retain(|d| d.device_id != device_id);
+                    self.devices.lock().unwrap().clear();
                     self.revoked_devices
                         .lock()
                         .unwrap()
                         .insert(device_id.clone());
-                    let mut cfg = self.config.lock().await;
-                    cfg.known_devices.retain(|d| d.device_id != device_id);
-                    if !cfg.revoked_devices.contains(&device_id) {
-                        cfg.revoked_devices.push(device_id);
+                    let new_mk = MasterKey::generate();
+                    if let Err(e) = crate::config::save_master_key(&self.paths, &new_mk) {
+                        warn!("failed to rotate master key on device removal: {}", e);
+                    } else {
+                        *self.master_key.lock().unwrap() = new_mk;
                     }
-                    let _ = cfg.save(&self.paths);
+                    let was_enabled = {
+                        let mut cfg = self.config.lock().await;
+                        cfg.known_devices.clear();
+                        cfg.paired_device_name = None;
+                        if !cfg.revoked_devices.contains(&device_id) {
+                            cfg.revoked_devices.push(device_id);
+                        }
+                        let _ = cfg.save(&self.paths);
+                        cfg.sync_enabled
+                    };
+                    if let Some(handle) = active_handle.take() {
+                        handle.stop().await;
+                    }
+                    if was_enabled {
+                        match self.start_sync_tasks().await {
+                            Ok(h) => active_handle = Some(h),
+                            Err(e) => warn!("failed to restart sync after key rotation: {}", e),
+                        }
+                    }
                 }
                 EngineCommand::Shutdown => {
                     if let Some(handle) = active_handle.take() {
@@ -331,7 +347,8 @@ impl SyncEngine {
 
     async fn start_sync_tasks(self: &Arc<Self>) -> Result<ActiveSyncTasks> {
         let cfg = self.config.lock().await.clone();
-        let keys = self.master_key.derive_keys();
+        let master_key = self.master_key.lock().unwrap().clone();
+        let keys = master_key.derive_keys();
         let device_id = cfg.device_id_bytes()?;
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -397,7 +414,7 @@ impl SyncEngine {
         // 3. Relay WS Client
         let relay_task = tokio::spawn(run_relay_client(
             cfg.relay_url.clone(),
-            self.master_key.clone(),
+            master_key.clone(),
             device_id,
             incoming_tx.clone(),
             outgoing_tx.subscribe(),
@@ -527,7 +544,7 @@ impl SyncEngine {
             }
         }
 
-        let keys = self.master_key.derive_keys();
+        let keys = self.master_key.lock().unwrap().derive_keys();
         let device_id = cfg.device_id_bytes()?;
 
         let (format, mime, raw_bytes) = match item {
@@ -597,7 +614,7 @@ impl SyncEngine {
 
     async fn send_hello(&self, outgoing_tx: &broadcast::Sender<Vec<u8>>) -> Result<()> {
         let cfg = self.config.lock().await.clone();
-        let keys = self.master_key.derive_keys();
+        let keys = self.master_key.lock().unwrap().derive_keys();
         let device_id = cfg.device_id_bytes()?;
         let raw_bytes = cfg.device_name.as_bytes().to_vec();
         let ts_ms = SystemTime::now()

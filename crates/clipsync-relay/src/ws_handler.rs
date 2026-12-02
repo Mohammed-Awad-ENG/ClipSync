@@ -109,6 +109,9 @@ async fn handle_ws(
         return;
     }
 
+    let conn_id = state
+        .next_conn_id
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(64);
     let room = state.get_or_create_room(room_id_bytes);
 
@@ -117,7 +120,9 @@ async fn handle_ws(
     {
         let mut inner = room.lock().await;
         inner.prune_expired(Duration::from_secs(state.config.buffer_ttl_secs));
-        inner.peers.insert(device_id_bytes, out_tx.clone());
+        inner
+            .peers
+            .insert(device_id_bytes, (conn_id, out_tx.clone()));
         peer_count = inner.peers.len();
 
         // Collect buffered frames sent by other peers while this peer was offline
@@ -136,13 +141,13 @@ async fn handle_ws(
 
     let ok_msg = serde_json::to_string(&OuterControl::AuthOk { peer_count }).unwrap();
     if ws_tx.send(Message::Text(ok_msg.into())).await.is_err() {
-        cleanup_peer(&state, &room, &room_id_bytes, &device_id_bytes).await;
+        cleanup_peer(&state, &room, &room_id_bytes, &device_id_bytes, conn_id).await;
         return;
     }
 
     for frame_bytes in buffered_to_flush {
         if ws_tx.send(Message::Binary(frame_bytes)).await.is_err() {
-            cleanup_peer(&state, &room, &room_id_bytes, &device_id_bytes).await;
+            cleanup_peer(&state, &room, &room_id_bytes, &device_id_bytes, conn_id).await;
             return;
         }
     }
@@ -171,7 +176,7 @@ async fn handle_ws(
                 let mut forwarded_count = 0usize;
                 let mut dead_peers = Vec::new();
 
-                for (&peer_id, peer_tx) in &inner.peers {
+                for (&peer_id, &(peer_conn_id, ref peer_tx)) in &inner.peers {
                     if peer_id == device_id_bytes {
                         continue;
                     }
@@ -181,12 +186,18 @@ async fn handle_ws(
                             warn!("peer channel full, dropping frame");
                         }
                         Err(mpsc::error::TrySendError::Closed(_)) => {
-                            dead_peers.push(peer_id);
+                            dead_peers.push((peer_id, peer_conn_id));
                         }
                     }
                 }
-                for dead in dead_peers {
-                    inner.peers.remove(&dead);
+                for (dead_id, dead_conn) in dead_peers {
+                    if inner
+                        .peers
+                        .get(&dead_id)
+                        .is_some_and(|(id, _)| *id == dead_conn)
+                    {
+                        inner.peers.remove(&dead_id);
+                    }
                 }
 
                 if forwarded_count == 0 {
@@ -216,7 +227,7 @@ async fn handle_ws(
     }
 
     writer.abort();
-    cleanup_peer(&state, &room, &room_id_bytes, &device_id_bytes).await;
+    cleanup_peer(&state, &room, &room_id_bytes, &device_id_bytes, conn_id).await;
 }
 
 async fn cleanup_peer(
@@ -224,10 +235,17 @@ async fn cleanup_peer(
     room: &tokio::sync::Mutex<crate::state::RoomInner>,
     room_id: &[u8; 32],
     device_id: &[u8; 16],
+    conn_id: u64,
 ) {
     state.metrics.active_connections.dec();
     let mut inner = room.lock().await;
-    inner.peers.remove(device_id);
+    if inner
+        .peers
+        .get(device_id)
+        .is_some_and(|(id, _)| *id == conn_id)
+    {
+        inner.peers.remove(device_id);
+    }
     inner.prune_expired(Duration::from_secs(state.config.buffer_ttl_secs));
     state.cleanup_room_if_empty(room_id, &inner);
 }

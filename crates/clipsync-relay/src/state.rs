@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     net::IpAddr,
-    sync::Arc,
+    sync::{atomic::AtomicU64, Arc},
     time::{Duration, Instant},
 };
 
@@ -20,7 +20,7 @@ pub struct BufferedFrame {
 
 #[derive(Default)]
 pub struct RoomInner {
-    pub peers: HashMap<[u8; 16], mpsc::Sender<Message>>,
+    pub peers: HashMap<[u8; 16], (u64, mpsc::Sender<Message>)>,
     pub buffer: VecDeque<BufferedFrame>,
     pub buffered_bytes: usize,
 }
@@ -83,6 +83,7 @@ pub struct RelayState {
     pub pair_sessions: DashMap<String, Arc<Mutex<PairSession>>>,
     pub pair_failures: DashMap<IpAddr, (u32, Instant)>,
     pub ip_conns: DashMap<IpAddr, usize>,
+    pub next_conn_id: AtomicU64,
 }
 
 impl RelayState {
@@ -94,6 +95,7 @@ impl RelayState {
             pair_sessions: DashMap::new(),
             pair_failures: DashMap::new(),
             ip_conns: DashMap::new(),
+            next_conn_id: AtomicU64::new(1),
         })
     }
 
