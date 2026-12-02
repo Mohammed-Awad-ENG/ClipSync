@@ -21,10 +21,12 @@ import com.clipsync.crypto.CryptoHelper
 import com.clipsync.crypto.CryptoHelper.toHex
 import com.clipsync.net.ConnectionState
 import com.clipsync.protocol.ClipFormat
+import com.clipsync.protocol.ClockSkewGuard
 import com.clipsync.protocol.ForwardFrame
 import com.clipsync.protocol.InnerMeta
 import com.clipsync.protocol.ProtocolCodec
 import com.clipsync.protocol.ProtocolConstants
+import com.clipsync.protocol.SkewWarnLimiter
 import com.clipsync.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +47,7 @@ class ClipSyncService : Service() {
     private var collectorsJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val pendingOutgoing = ArrayDeque<Triple<ClipFormat, String, ByteArray>>()
+    private val skewWarnLimiter = SkewWarnLimiter()
 
     private val app: ClipSyncApp get() = application as ClipSyncApp
 
@@ -200,7 +203,14 @@ class ClipSyncService : Service() {
 
             if (meta.format != ClipFormat.LAN_INFO) {
                 val nowMs = System.currentTimeMillis()
-                if (meta.tsMs > nowMs + 300_000L || nowMs - meta.tsMs > 86_400_000L) return
+                if (!ClockSkewGuard.isTsWithinWindow(meta.tsMs, nowMs)) {
+                    if (skewWarnLimiter.shouldWarn(meta.deviceId, nowMs)) {
+                        val msg = ClockSkewGuard.formatWarning(meta.deviceName)
+                        app.appendLog("WARN", msg)
+                        showClockSkewNotification(nm, msg)
+                    }
+                    return
+                }
                 if (app.prefs.hasAppliedMsgId(meta.msgId)) return
                 if (app.prefs.isStaleDeviceSeq(meta.deviceId, meta.epoch, meta.seq)) return
             }
@@ -418,6 +428,24 @@ class ClipSyncService : Service() {
             .addAction(0, "Open App", openIntent)
             .addAction(0, "Disconnect", pauseIntent)
             .build()
+    }
+
+    private fun showClockSkewNotification(nm: NotificationManager, msg: String) {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_tile_sync)
+            .setContentTitle("ClipSync clock warning")
+            .setContentText(msg)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(msg))
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(NOTIF_ID + 1, notif)
     }
 
     companion object {

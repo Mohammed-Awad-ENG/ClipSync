@@ -455,6 +455,12 @@ pub fn launch_gtk_gui(
         status_card.append(&hero_canvas);
         status_card.append(&status_top);
         status_card.append(&status_detail);
+        let skew_warn_label = Label::new(None);
+        skew_warn_label.add_css_class("status-err");
+        skew_warn_label.set_halign(Align::Start);
+        skew_warn_label.set_wrap(true);
+        skew_warn_label.set_visible(false);
+        status_card.append(&skew_warn_label);
         sync_left.append(&status_card);
 
         // Connected Devices card
@@ -959,6 +965,12 @@ pub fn launch_gtk_gui(
                         status_title.add_css_class("status-off");
                         status_detail.set_text("Nothing is being sent or received.");
                     }
+                }
+                if let Some(warn) = eng.clock_skew_warning() {
+                    skew_warn_label.set_text(&warn);
+                    skew_warn_label.set_visible(true);
+                } else {
+                    skew_warn_label.set_visible(false);
                 }
 
                 let devs = eng.devices();

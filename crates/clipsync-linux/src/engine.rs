@@ -82,6 +82,8 @@ pub struct SyncEngine {
     recent_logs: std::sync::Mutex<VecDeque<String>>,
     devices: std::sync::Mutex<Vec<DeviceStatusEntry>>,
     revoked_devices: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    skew_warn_limiter: std::sync::Mutex<SkewWarnLimiter>,
+    clock_skew_warning: std::sync::Mutex<Option<String>>,
 }
 
 impl SyncEngine {
@@ -143,6 +145,8 @@ impl SyncEngine {
             recent_logs: std::sync::Mutex::new(VecDeque::with_capacity(20)),
             devices: std::sync::Mutex::new(initial_devices),
             revoked_devices: Arc::new(std::sync::Mutex::new(revoked_set)),
+            skew_warn_limiter: std::sync::Mutex::new(SkewWarnLimiter::default()),
+            clock_skew_warning: std::sync::Mutex::new(None),
         });
         (engine, cmd_rx, status_rx)
     }
@@ -343,6 +347,10 @@ impl SyncEngine {
         st.state = state;
         st.lan_peers = lan_peers;
         let _ = self.status_tx.send(st);
+    }
+
+    pub fn clock_skew_warning(&self) -> Option<String> {
+        self.clock_skew_warning.lock().unwrap().clone()
     }
 
     async fn start_sync_tasks(self: &Arc<Self>) -> Result<ActiveSyncTasks> {
@@ -657,10 +665,18 @@ impl SyncEngine {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        if meta.format != ClipFormat::LanInfo
-            && (meta.ts_ms > now_ms.saturating_add(300_000)
-                || now_ms.saturating_sub(meta.ts_ms) > 86_400_000)
-        {
+        if meta.format != ClipFormat::LanInfo && !is_ts_within_window(meta.ts_ms, now_ms) {
+            if self
+                .skew_warn_limiter
+                .lock()
+                .unwrap()
+                .should_warn(&meta.device_id, now_ms)
+            {
+                let msg = format_clock_skew_warning(&meta.device_name);
+                *self.clock_skew_warning.lock().unwrap() = Some(msg.clone());
+                self.append_log(format!("WARN: {msg}"));
+                tracing::warn!("{msg}");
+            }
             anyhow::bail!("ignoring frame with out-of-window timestamp");
         }
 
@@ -992,4 +1008,65 @@ fn png_rgba_hash(png: &[u8]) -> Option<String> {
     let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
     let rgba = img.to_rgba8();
     Some(sha256_hex(rgba.as_raw()))
+}
+
+pub const MAX_FUTURE_SKEW_MS: u64 = 300_000;
+pub const MAX_PAST_AGE_MS: u64 = 86_400_000;
+pub const SKEW_WARN_COOLDOWN_MS: u64 = 600_000;
+
+pub fn is_ts_within_window(ts_ms: u64, now_ms: u64) -> bool {
+    ts_ms <= now_ms.saturating_add(MAX_FUTURE_SKEW_MS)
+        && now_ms.saturating_sub(ts_ms) <= MAX_PAST_AGE_MS
+}
+
+pub fn format_clock_skew_warning(device_name: &str) -> String {
+    format!(
+        "Clip from {device_name} was ignored: the clocks on your devices differ by more than 5 minutes. Check the date and time on both devices."
+    )
+}
+
+#[derive(Default)]
+pub struct SkewWarnLimiter {
+    last_warn_by_device: std::collections::HashMap<String, u64>,
+}
+
+impl SkewWarnLimiter {
+    pub fn should_warn(&mut self, device_id: &str, now_ms: u64) -> bool {
+        if let Some(&prev) = self.last_warn_by_device.get(device_id) {
+            if now_ms.saturating_sub(prev) < SKEW_WARN_COOLDOWN_MS {
+                return false;
+            }
+        }
+        self.last_warn_by_device
+            .insert(device_id.to_string(), now_ms);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ts_window_boundaries() {
+        let now = 1_700_000_000_000u64;
+        // Exactly 5 minutes in the future -> accepted
+        assert!(is_ts_within_window(now + 300_000, now));
+        // 5 minutes + 1 second in the future -> rejected
+        assert!(!is_ts_within_window(now + 301_000, now));
+        // Exactly 24 hours old -> accepted
+        assert!(is_ts_within_window(now - 86_400_000, now));
+        // 24 hours + 1 second old -> rejected
+        assert!(!is_ts_within_window(now - 86_401_000, now));
+    }
+
+    #[test]
+    fn test_skew_warn_rate_limit() {
+        let mut limiter = SkewWarnLimiter::default();
+        let t0 = 1_700_000_000_000u64;
+        assert!(limiter.should_warn("dev1", t0));
+        assert!(!limiter.should_warn("dev1", t0 + 599_999));
+        assert!(limiter.should_warn("dev2", t0 + 1_000));
+        assert!(limiter.should_warn("dev1", t0 + 600_000));
+    }
 }
