@@ -148,10 +148,7 @@ fn main() -> Result<()> {
                 .dark_color(unicode::Dense1x2::Light)
                 .light_color(unicode::Dense1x2::Dark)
                 .build();
-            println!("Scan this QR code in ClipSync Android:\n{rendered}\n");
-            if show_uri {
-                println!("URI: {uri}\n");
-            }
+            print!("{}", format_pair_output(&rendered, &uri, show_uri));
 
             if remote {
                 let rt = tokio::runtime::Runtime::new()?;
@@ -426,4 +423,32 @@ async fn run_remote_pair(cfg: &LinuxConfig, mk: &clipsync_proto::MasterKey) -> R
     .await?;
     println!("Key transferred successfully!");
     Ok(())
+}
+
+fn format_pair_output(rendered_qr: &str, uri: &str, show_uri: bool) -> String {
+    if show_uri {
+        format!(
+            "This QR code contains your secret key. Do not share it or take a screenshot of it.\nScan this QR code in ClipSync Android:\n{rendered_qr}\n\nURI: {uri}\n\n"
+        )
+    } else {
+        format!("{rendered_qr}\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_pair_output() {
+        let qr_only = format_pair_output("[QR]", "clipsync://secret", false);
+        assert_eq!(qr_only, "[QR]\n");
+        assert!(!qr_only.contains("clipsync://secret"));
+
+        let with_uri = format_pair_output("[QR]", "clipsync://secret", true);
+        assert!(with_uri.starts_with(
+            "This QR code contains your secret key. Do not share it or take a screenshot of it.\n"
+        ));
+        assert!(with_uri.contains("URI: clipsync://secret"));
+    }
 }

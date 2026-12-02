@@ -539,9 +539,17 @@ pub fn launch_gtk_gui(
             img.set_valign(Align::Center);
             qr_box.append(&img);
         }
+        let qr_warn = Label::new(Some(
+            "This QR code contains your secret key. Do not share it or take a screenshot of it.",
+        ));
+        qr_warn.add_css_class("muted");
+        qr_warn.set_halign(Align::Start);
+        qr_warn.set_wrap(true);
+
         qr_card.append(&qr_title);
         qr_card.append(&qr_hint);
         qr_card.append(&qr_box);
+        qr_card.append(&qr_warn);
         connect_left.append(&qr_card);
 
         let code_card = GtkBox::new(Orientation::Vertical, 8);
